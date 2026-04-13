@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import re
+from collections import Counter
 from urllib.parse import unquote, urlparse
 
 
@@ -40,6 +41,12 @@ VERSION_PATTERN = re.compile(r"(?:^|/)(v[0-9]+)(?:/|$)", re.IGNORECASE)
 ROLE_PERMISSION_PATTERN = re.compile(r"(role|permission|scope|admin|staff|superuser)", re.IGNORECASE)
 ENV_CONFIG_PATTERN = re.compile(r"(env|config|feature|flag|setting|toggle|manifest|bootstrap)", re.IGNORECASE)
 OBJECT_ID_PATTERN = re.compile(r"\b(?:usr|org|acct|team|proj|inv|file)?[_-]?[A-Fa-f0-9]{8,}\b")
+HIGH_VALUE_CONFIG_KEY_PATTERN = re.compile(
+    r"(accesstoken|access_token|signature|tenantid|tenant_id|projectid|project_id|personaid|persona_id|widgetid|widget_id|clientid|client_id|bootstrap|livechat)",
+    re.IGNORECASE,
+)
+BOOTSTRAP_KEY_PATTERN = re.compile(r"(bootstrap|widget|persona|project|tenant|clientid|client_id)", re.IGNORECASE)
+SECRETISH_KEY_PATTERN = re.compile(r"(token|signature|secret|key)", re.IGNORECASE)
 
 SENSITIVE_PATH_MARKERS = (
     "/v1/",
@@ -83,6 +90,22 @@ INTERESTING_PATH_HINTS = (
     "org",
     "organization",
     "session",
+)
+
+AUTH_PATH_HINTS = (
+    "auth",
+    "oauth",
+    "login",
+    "logout",
+    "token",
+    "session",
+    "clientid",
+    "client-id",
+    "currentuser",
+    "current-user",
+    "userinfo",
+    "user-info",
+    "isflogin",
 )
 
 PRIMARY_HOST_STOPWORDS = {
@@ -130,6 +153,10 @@ TELEMETRY_HOST_HINTS = (
     "analytics",
     "segment",
     "mixpanel",
+    "contentsquare",
+    "googletagmanager",
+    "doubleclick",
+    "google-analytics",
     "r.letterbook.ai",
 )
 
@@ -148,6 +175,45 @@ TRACKING_COOKIE_HINTS = (
     "intercom",
 )
 
+MARKETING_COOKIE_HINTS = (
+    "__hssc",
+    "__hstc",
+    "hubspot",
+    "_fbp",
+    "_gcl",
+    "ads",
+)
+
+ROUTE_ROOT_HINTS = (
+    "auth",
+    "login",
+    "register",
+    "signup",
+    "docs",
+    "help",
+    "support",
+    "dashboard",
+    "settings",
+    "profile",
+    "billing",
+    "livechat",
+)
+
+IDENTITY_QUERY_HINTS = (
+    "token",
+    "client_id",
+    "clientid",
+    "email",
+    "accountid",
+    "account_id",
+    "state",
+    "code",
+    "cas",
+)
+
+BOOTSTRAP_QUERY_HINTS = ("pid", "bs", "widget", "widgetid", "widget_id", "projectid", "project_id", "tenantid", "tenant_id")
+TRACKING_QUERY_HINTS = ("utm_", "gclid", "fbclid", "msclkid", "ref", "source", "_ga")
+
 STATIC_ASSET_EXTENSIONS = (
     ".js",
     ".css",
@@ -162,7 +228,53 @@ STATIC_ASSET_EXTENSIONS = (
     ".map",
 )
 
-API_PATH_MARKERS = ("/api/", "/graphql", "/auth/", "/trpc/", "/rpc/", "/v1/", "/v2/", "/v3/")
+FRONTEND_ROUTE_STOPWORDS = {
+    "html",
+    "body",
+    "head",
+    "div",
+    "script",
+    "style",
+    "url",
+    "text",
+    "title",
+    "root",
+    "download",
+    "message",
+    "default",
+    "return",
+    "runtime",
+    "requirements",
+    "intlshape",
+    "appendonsend",
+}
+
+TELEMETRY_PATH_HINTS = (
+    "/record/",
+    "/track/",
+    "/engage/",
+    "/pageview",
+    "/v2/events",
+    "/g/collect",
+    "/rmkt/collect/",
+    "/ccm/collect",
+    "/pagead/",
+    "/log",
+)
+
+API_PATH_MARKERS = (
+    "/api/",
+    "/api_v1/",
+    "/api_v2/",
+    "/api_v3/",
+    "/graphql",
+    "/auth/",
+    "/trpc/",
+    "/rpc/",
+    "/v1/",
+    "/v2/",
+    "/v3/",
+)
 
 
 def _safe_text(value: object) -> str:
@@ -317,10 +429,37 @@ def _extract_relative_url_hints(text: str) -> list[str]:
     return _dedupe_preserve_order([match for match in matches if match.startswith("/")])
 
 
+def _extract_hash_route_hints(text: str) -> list[str]:
+    """Extract SPA hash-route hints such as #/auth/register."""
+    if not text:
+        return []
+
+    hints: list[str] = []
+    for match in re.finditer(r"#(/?[A-Za-z0-9][A-Za-z0-9/_\-.~%]{0,120})", text):
+        candidate = match.group(1) or ""
+        normalized = _normalize_path_hint(candidate if candidate.startswith("/") else f"/{candidate}")
+        segments = [segment.lower() for segment in normalized.strip("/").split("/") if segment] if normalized else []
+        if normalized and segments and not all(segment in FRONTEND_ROUTE_STOPWORDS for segment in segments):
+            hints.append(f"#{normalized}")
+    return _dedupe_preserve_order(hints)[:25]
+
+
 def _trim_candidate_suffix(value: str) -> str:
     """Trim trailing punctuation commonly attached to inline paths or URLs."""
     trimmed = value.rstrip(".,;:)]}'\"")
     return trimmed
+
+
+def _is_static_asset_path(path: str) -> bool:
+    """Check whether a path is clearly a static asset rather than business logic."""
+    lowered = path.lower().split("?", 1)[0]
+    return any(lowered.endswith(extension) for extension in STATIC_ASSET_EXTENSIONS)
+
+
+def _is_telemetry_like_path(path: str) -> bool:
+    """Check whether a path looks like telemetry, replay, or tracking traffic."""
+    lowered = path.lower()
+    return any(hint in lowered for hint in TELEMETRY_PATH_HINTS)
 
 
 def _looks_like_noisy_path_segment(segment: str) -> bool:
@@ -407,6 +546,10 @@ def _normalize_path_hint(candidate: str) -> str:
         return ""
     if not _is_api_like_path(path) and not _has_human_readable_path_segment(segments):
         return ""
+    if not _is_api_like_path(path):
+        first_segment = segments[0].lower()
+        if first_segment in FRONTEND_ROUTE_STOPWORDS:
+            return ""
 
     return path
 
@@ -414,7 +557,68 @@ def _normalize_path_hint(candidate: str) -> str:
 def _is_api_like_path(path: str) -> bool:
     """Check whether a path looks API-oriented."""
     lowered = path.lower()
-    return any(marker in lowered for marker in API_PATH_MARKERS)
+    if any(marker in lowered for marker in API_PATH_MARKERS):
+        return True
+
+    # Support API-style routes used by many SPAs and internal apps even when they
+    # do not literally contain "/api/". Keep this conservative to avoid matching
+    # obvious frontend pages.
+    segments = [segment for segment in lowered.split("/") if segment]
+    if not segments:
+        return False
+
+    first_segment = segments[0]
+    if first_segment in {"n", "m"} and len(segments) >= 2 and segments[1] in {"internal", "rpc", "auth"}:
+        return True
+
+    backendish_terms = {"internal", "graphql", "oauth2", "oauth", "rpc", "trpc"}
+    if any(term in segments for term in backendish_terms):
+        return True
+
+    if first_segment.startswith("api_v") or first_segment.startswith("api-"):
+        return True
+
+    return False
+
+
+def _looks_like_auth_adjacent_path(path: str) -> bool:
+    """Detect auth/session/bootstrap routes beyond explicit login endpoints."""
+    lowered_path = path.lower()
+    compact_path = lowered_path.replace("-", "").replace("_", "")
+
+    if any(hint in lowered_path for hint in AUTH_PATH_HINTS):
+        return True
+
+    if any(hint in compact_path for hint in ("userinfo", "currentuser", "clientid", "isflogin")):
+        return True
+
+    return False
+
+
+def _looks_like_auth_bootstrap_probe(path: str, status: str, response_body_text: str) -> bool:
+    """Identify startup/session-state checks that often return 401 before login."""
+    if status != "401":
+        return False
+
+    lowered_path = path.lower()
+    lowered_body = response_body_text.lower()
+
+    path_signals = (
+        "userinfo",
+        "user-info",
+        "current",
+        "profile",
+        "subscription",
+        "session",
+        "login",
+        "isflogin",
+        "oauth",
+        "clientid",
+        "client-id",
+    )
+    body_signals = ("invalid token", "unauthorized", '"code":101', '"code": 101')
+
+    return any(signal in lowered_path for signal in path_signals) and any(signal in lowered_body for signal in body_signals)
 
 
 def _extract_route_like_hints(text: str) -> list[str]:
@@ -458,6 +662,11 @@ def _extract_paths_from_urls(urls: list[str], primary_hosts: set[str]) -> list[s
             path_hint = ""
         if path_hint and (same_app or _is_api_like_path(path_hint)):
             paths.append(path_hint)
+        if parsed.fragment:
+            for hash_hint in _extract_hash_route_hints(f"#{parsed.fragment}"):
+                stripped = hash_hint[1:]
+                if stripped and (same_app or _is_api_like_path(stripped)):
+                    paths.append(stripped)
 
         query_candidates = re.findall(r"(?:^|[=&])[^=&]+=(/[^&]+|https?%3A%2F%2F[^&]+)", parsed.query, re.IGNORECASE)
         for query_candidate in query_candidates:
@@ -470,6 +679,215 @@ def _extract_paths_from_urls(urls: list[str], primary_hosts: set[str]) -> list[s
                 paths.append(normalized_query_path)
 
     return _dedupe_preserve_order(paths)[:50]
+
+
+def _chunk_name_to_route_hint(chunk_name: str) -> str:
+    """Turn a lazy chunk filename into a lightweight route/module hint."""
+    cleaned = _safe_text(chunk_name).strip().lower()
+    if not cleaned.endswith(".js"):
+        return ""
+    stem = cleaned.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    for marker in (".chunk", "-chunk", ".async", ".lazy"):
+        if marker in stem:
+            stem = stem.split(marker, 1)[0]
+    for prefix in ("route-", "routes-", "page-", "pages-", "lazy-"):
+        if stem.startswith(prefix):
+            stem = stem[len(prefix):]
+    stem = stem.strip("-_.")
+    if not stem or stem.isdigit():
+        return ""
+    if not any(hint in stem for hint in ROUTE_ROOT_HINTS):
+        return ""
+    return f"/{stem.replace('.', '/').replace('_', '/').replace('-', '/')}".replace("//", "/")
+
+
+def _classify_parameter_name(name: str) -> tuple[str, str, bool]:
+    """Classify interesting query/body parameters for analyst review."""
+    lowered = name.lower().strip()
+    if not lowered:
+        return "unknown", "Unknown", False
+    if lowered in {"countrycode", "country", "size", "page", "pagenum", "limit", "offset", "provider"}:
+        return "unknown", "Unknown", False
+    if lowered.startswith("utm_") or lowered in {"gclid", "fbclid", "msclkid"}:
+        return "tracking", "Tracking", False
+    if lowered in {"client_id", "access_token", "id_token", "refresh_token", "state", "nonce", "cas"}:
+        return "identity_or_oauth", "Identity/OAuth", True
+    if any(token in lowered for token in ("oauth", "token", "client_secret", "code_challenge", "code_verifier")):
+        return "identity_or_oauth", "Identity/OAuth", True
+    if lowered in {"pid", "bs", "appid", "sitekey"}:
+        return "widget_or_bootstrap", "Widget/Bootstrap", True
+    if any(token in lowered for token in ("widget", "tenant", "project", "persona", "bootstrap", "livechat")):
+        return "widget_or_bootstrap", "Widget/Bootstrap", True
+    if any(token in lowered for token in ("email", "accountid", "account_id", "customeremail", "supportemail", "subscriptionid", "businesswebsite")):
+        return "account_identifier", "Account/Customer Identifier", True
+    if lowered.startswith("client_betas"):
+        return "feature_flag", "Feature Flag / Client Capability", False
+    if lowered.startswith(TRACKING_QUERY_HINTS) or any(token in lowered for token in TRACKING_QUERY_HINTS):
+        return "tracking", "Tracking", False
+    if lowered == "key":
+        return "api_key_material", "API Key Material", True
+    if any(token in lowered for token in ("sig", "secret", "code", "key", "cas")):
+        return "unknown_sensitive", "Unknown but Sensitive-Looking", True
+    return "unknown", "Unknown", False
+
+
+def _add_parameter_finding(
+    findings: list[dict[str, object]],
+    seen: set[tuple[str, str, str, str]],
+    *,
+    name: str,
+    value: str,
+    source: str,
+    endpoint_path: str,
+    endpoint_url: str,
+) -> None:
+    """Add a parameter finding when it looks useful enough to preserve."""
+    classification, label, sensitive = _classify_parameter_name(name)
+    if _is_telemetry_like_path(endpoint_path) and classification in {"widget_or_bootstrap", "unknown"}:
+        return
+    if classification == "tracking":
+        return
+    if classification == "unknown" and (not value or source == "query parameter"):
+        return
+    key = (classification, name, source, endpoint_path)
+    if key in seen:
+        return
+    seen.add(key)
+    findings.append(
+        {
+            "name": name,
+            "value": value,
+            "source": source,
+            "classification": classification,
+            "label": label,
+            "sensitive": sensitive,
+            "endpoint": endpoint_path,
+            "url": endpoint_url,
+        }
+    )
+
+
+def _classify_auth_artifact(
+    label: str,
+    found_in: str,
+    value: str,
+    endpoint_url: str = "",
+    source_name: str = "",
+) -> tuple[str, str]:
+    """Classify auth artifacts into analyst-facing buckets."""
+    lowered_label = label.lower()
+    lowered_source = found_in.lower()
+    lowered_value = value.lower()
+    lowered_url = endpoint_url.lower()
+    lowered_name = source_name.lower().strip()
+    if lowered_value.startswith("pk_"):
+        return "publishable_api_key", "Publishable API Key"
+    if lowered_value.startswith(("sk_", "rk_")):
+        return "secret_api_key", "Secret API Key"
+    if "jwt" in lowered_label and any(token in lowered_url + " " + lowered_source for token in ("google/oauth2", "accounts.google.com", "request body")):
+        return "third_party_identity_jwt", "Third-Party Identity JWT"
+    if "jwt" in lowered_label and "cookie" in lowered_source:
+        return "jwt_session_cookie", "JWT-Bearing Session Cookie"
+    if "basic auth" in lowered_label and any(token in lowered_source for token in ("header", "authorization")):
+        if any(token in lowered_source + " " + lowered_value + " " + lowered_url for token in ("telemetry", "replay", "analytics", "mixpanel", "/record/")):
+            return "telemetry_basic_auth", "Telemetry/Replay Basic Auth"
+        return "basic_auth", "Basic Auth"
+    if lowered_name in {"state", "g_state"}:
+        return "oauth_state", "OAuth State"
+    if lowered_name in {"client_id", "cas", "nonce"} or any(token in lowered_label + " " + lowered_source for token in ("oauth", "client", "state")):
+        return "oauth_bootstrap", "OAuth/Bootstrap Identifier"
+    if lowered_name in {"bs", "pid", "appid"}:
+        return "bootstrap_token", "OAuth/Bootstrap Auxiliary Value"
+    if lowered_name == "sitekey":
+        return "bootstrap_token", "Widget / Captcha Site Key"
+    if lowered_name.startswith("client_betas"):
+        return "feature_flag", "Feature Flag / Client Capability"
+    if "session" in lowered_label or "cookie" in lowered_source:
+        return "app_session", "App Session Artifact"
+    if any(token in lowered_source for token in ("query", "param")) and any(token in lowered_label + " " + lowered_value for token in ("ga", "utm", "fbclid", "gclid")):
+        return "analytics_token", "Analytics Token"
+    return "secret_or_token", "Secret/Token"
+
+
+def _looks_like_auth_cookie_name(name: str) -> bool:
+    """Detect cookies that likely carry auth or session state."""
+    lowered = name.lower().strip()
+    if _looks_like_session_name(lowered):
+        return True
+    return lowered in {"_token", "token", "id_token", "access_token", "refresh_token"}
+
+
+def _infer_first_party_hosts(entries: list[dict[str, object]]) -> tuple[set[str], set[str]]:
+    """Infer primary app hosts and asset/CDN hosts from real traffic patterns."""
+    host_scores: Counter[str] = Counter()
+    request_counts: Counter[str] = Counter()
+
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        host = _sanitize_host(_safe_text(entry.get("host", "")))
+        path = _safe_text(entry.get("path", ""))
+        content_type = _safe_text(entry.get("content_type", "")).lower()
+        if not host or _is_telemetry_host(host):
+            continue
+        request_counts[host] += 1
+        if any(hint in host for hint in THIRD_PARTY_HINTS) or any(
+            token in host for token in ("stripe.com", "google.com", "google-analytics.com", "hcaptcha.com", "px-cloud.net")
+        ):
+            continue
+        if _is_api_like_path(path):
+            host_scores[host] += 4
+        if "application/json" in content_type:
+            host_scores[host] += 2
+        if "text/html" in content_type or path in {"/", "/vdesk"}:
+            host_scores[host] += 2
+        if _safe_text(entry.get("redirect_target", "")):
+            host_scores[host] += 1
+
+    if not host_scores:
+        return set(), set()
+
+    primary_app_hosts: set[str] = set()
+    top_score = host_scores.most_common(1)[0][1]
+    for host, score in host_scores.items():
+        if score >= max(6, int(top_score * 0.4)):
+            primary_app_hosts.add(host)
+
+    asset_hosts: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        host = _sanitize_host(_safe_text(entry.get("host", "")))
+        path = _safe_text(entry.get("path", ""))
+        initiator_url = _safe_text(entry.get("initiator_url", ""))
+        if not host or host in primary_app_hosts or _is_telemetry_host(host):
+            continue
+        if any(token in host for token in ("stripe.com", "google.com", "hcaptcha.com", "px-cloud.net")):
+            continue
+        if not (host.startswith(("cdn.", "assets.", "static.")) or _is_static_asset_path(path)):
+            continue
+        initiator_host = _sanitize_host(urlparse(initiator_url).hostname or "")
+        if initiator_host in primary_app_hosts or request_counts[host] >= 5:
+            asset_hosts.add(host)
+
+    return primary_app_hosts, asset_hosts
+
+
+def _is_frontend_route_candidate(path: str) -> bool:
+    """Keep frontend route inventory focused on human-meaningful app pages."""
+    normalized = _normalize_path_hint(path)
+    if not normalized or _is_api_like_path(normalized) or _is_static_asset_path(normalized) or _is_telemetry_like_path(normalized):
+        return False
+    segments = [segment.lower() for segment in normalized.strip("/").split("/") if segment]
+    if not segments:
+        return False
+    if len(segments) == 1 and segments[0] in FRONTEND_ROUTE_STOPWORDS:
+        return False
+    if any(segment in FRONTEND_ROUTE_STOPWORDS for segment in segments if len(segment) <= 4):
+        return False
+    if any(hint in normalized.lower() for hint in ("/docs", "/help", "/auth", "/account", "/member", "/report", "/inbox", "/outbound", "/automation", "/template", "/vdesk")):
+        return True
+    return len(segments) >= 1 and any(re.search(r"[a-z]{3,}", segment) for segment in segments)
 
 
 def _extract_subdomain_candidates(text: str, primary_hosts: set[str]) -> list[str]:
@@ -488,6 +906,8 @@ def _extract_subdomain_candidates(text: str, primary_hosts: set[str]) -> list[st
         labels = [label for label in lowered.split(".") if label]
         if len(labels) < 2:
             continue
+        if labels[-1] in {"json", "js", "css", "png", "jpg", "jpeg", "gif", "svg", "map", "woff", "woff2"}:
+            continue
         if any(label in NOISY_HOST_LABELS for label in labels):
             continue
         if any(not re.fullmatch(r"[a-z0-9-]+", label) for label in labels):
@@ -502,6 +922,8 @@ def _extract_subdomain_candidates(text: str, primary_hosts: set[str]) -> list[st
             continue
         if lowered in {"localhost", "www.w3.org"}:
             candidates.append(lowered)
+            continue
+        if _is_reference_host(lowered):
             continue
         if lowered.endswith((".js", ".css", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".woff")):
             continue
@@ -518,6 +940,8 @@ def _is_useful_interesting_url(url: str) -> bool:
     """Filter URLs down to those likely useful for attack-surface analysis."""
     lowered = url.lower()
     if not lowered:
+        return False
+    if any(token in lowered for token in ("`", ")}return", ");return", ";var", "/css_logical_properties.")):
         return False
 
     static_hints = ("/_next/static/", ".js?", ".css?", ".woff", ".svg", ".png", ".jpg", ".jpeg", ".gif")
@@ -559,6 +983,67 @@ def _is_tracking_cookie_name(cookie_name: str) -> bool:
     """Check whether a cookie name looks like analytics or telemetry state."""
     lowered = cookie_name.lower()
     return any(hint in lowered for hint in TRACKING_COOKIE_HINTS)
+
+
+def _is_marketing_cookie_name(cookie_name: str) -> bool:
+    """Check whether a cookie name looks marketing-oriented."""
+    lowered = cookie_name.lower()
+    return any(hint in lowered for hint in MARKETING_COOKIE_HINTS)
+
+
+def _sanitize_host(host: str) -> str:
+    """Normalize host-like values and drop malformed remnants."""
+    cleaned = _normalize_host_for_compare(host)
+    if not cleaned:
+        return ""
+    if cleaned.endswith("."):
+        cleaned = cleaned[:-1]
+    return cleaned
+
+
+def _classify_host_role(host: str, primary_app_hosts: set[str], asset_hosts: set[str] | None = None) -> str:
+    """Classify hosts into analyst-facing roles."""
+    normalized_host = _sanitize_host(host)
+    if not normalized_host:
+        return "unknown_external"
+
+    normalized_primaries = {_sanitize_host(item) for item in primary_app_hosts if _sanitize_host(item)}
+    normalized_assets = {_sanitize_host(item) for item in (asset_hosts or set()) if _sanitize_host(item)}
+    primary_roots = {_extract_host_root(item) for item in normalized_primaries}
+    host_root = _extract_host_root(normalized_host)
+    labels = [label for label in normalized_host.split(".") if label]
+
+    if normalized_host in normalized_primaries:
+        return "first_party_app"
+
+    if normalized_host in normalized_assets:
+        return "first_party_asset_or_cdn"
+
+    if labels[:1] and labels[0] in {"cdn", "assets", "static"} and host_root in primary_roots:
+        return "first_party_asset_or_cdn"
+
+    if _is_telemetry_host(normalized_host) or any(token in normalized_host for token in ("contentsquare", "mixpanel", "google-analytics")):
+        return "third_party_telemetry"
+
+    if any(token in normalized_host for token in ("doubleclick", "hubspot", "facebook", "googleadservices")):
+        return "third_party_marketing"
+
+    if normalized_host == "discord.gg":
+        return "support_or_social"
+
+    if any(token in normalized_host for token in ("accounts.google.com", "gstatic.com", "googleapis.com")):
+        return "third_party_identity"
+
+    if normalized_host == "csp.withgoogle.com" or any(token in normalized_host for token in ("hcaptcha.com", "px-cloud.net")):
+        return "third_party_security"
+
+    if any(token in normalized_host for token in ("stripe.com", "stripe.network", "stripecdn.com")):
+        return "third_party_payments"
+
+    if any(token in normalized_host for token in ("google.com", "play.google.com")):
+        return "unknown_external"
+
+    return "unknown_external"
 
 
 def _is_probably_compressed(text: str) -> bool:
@@ -694,7 +1179,7 @@ def _request_uses_auth(request_headers: dict[str, str], request_cookie_names: li
     """Detect whether a request appears authenticated."""
     if _find_header_value(request_headers, "Authorization"):
         return True
-    return any(_looks_like_session_name(cookie_name) for cookie_name in request_cookie_names)
+    return any(_looks_like_auth_cookie_name(cookie_name) for cookie_name in request_cookie_names)
 
 
 def _summarize_text_snippet(text: str, limit: int = 160) -> str:
@@ -881,7 +1366,7 @@ def _infer_categories(path: str, request_body_keys: list[str], response_body_key
 
     maybe_add("admin", any(term in lowered_path for term in ("admin", "staff", "superuser", "manage")))
     maybe_add("internal", any(term in lowered_path for term in ("internal", "debug", "swagger", "openapi")))
-    maybe_add("auth", any(term in lowered_path for term in ("login", "logout", "auth", "token", "session")))
+    maybe_add("auth", _looks_like_auth_adjacent_path(path))
     maybe_add("user_data", any(term in lowered_path + " " + lowered_keys for term in ("user", "profile", "email", "account")))
     maybe_add("billing", any(term in lowered_path + " " + lowered_keys for term in ("billing", "payment", "invoice", "plan")))
     maybe_add("storage", any(term in lowered_path + " " + lowered_keys for term in ("upload", "download", "file", "object", "bucket")))
@@ -903,7 +1388,10 @@ def _representative_status(statuses_seen: list[str]) -> str:
 
 def _normalize_host_for_compare(host: str) -> str:
     """Normalize host-like values for comparisons."""
-    lowered = host.lower().strip()
+    lowered = host.lower().strip().strip("\\/")
+    for separator in ("/", "\\", "?", "#"):
+        if separator in lowered:
+            lowered = lowered.split(separator, 1)[0]
     if lowered.startswith("[") and lowered.endswith("]"):
         lowered = lowered[1:-1]
     return lowered.split(":", 1)[0]
@@ -917,6 +1405,24 @@ def _extract_host_root(host: str) -> str:
     return normalized
 
 
+def _is_reference_host(host: str) -> bool:
+    """Return True for documentation or reference domains that should not inflate runtime host inventory."""
+    lowered = _normalize_host_for_compare(host)
+    reference_hosts = {
+        "www.w3.org",
+        "developer.mozilla.org",
+        "github.com",
+        "reactjs.org",
+        "prosemirror.net",
+        "momentjs.com",
+        "npms.io",
+        "fb.me",
+        "j.mp",
+        "ns.adobe.com",
+    }
+    return lowered in reference_hosts
+
+
 def _is_external_host(candidate_host: str, primary_hosts: set[str]) -> bool:
     """Roughly classify hosts that look third-party or external."""
     lowered = _normalize_host_for_compare(candidate_host)
@@ -925,6 +1431,8 @@ def _is_external_host(candidate_host: str, primary_hosts: set[str]) -> bool:
 
     normalized_primaries = {_normalize_host_for_compare(host) for host in primary_hosts if host}
     if lowered in normalized_primaries:
+        return False
+    if _is_reference_host(lowered):
         return False
     if any(hint in lowered for hint in THIRD_PARTY_HINTS):
         return True
@@ -939,9 +1447,60 @@ def _is_external_host(candidate_host: str, primary_hosts: set[str]) -> bool:
     return "." in lowered
 
 
+def _is_high_value_config_endpoint(path: str, response_indicators: dict[str, object]) -> bool:
+    """Detect bootstrap/config endpoints that leak useful tenant or token relationships."""
+    lowered_path = path.lower()
+    high_value_hints = _as_string_list(response_indicators.get("high_value_config_hints", []))
+    bootstrap_hints = _as_string_list(response_indicators.get("bootstrap_hints", []))
+    secret_hints = _as_string_list(response_indicators.get("secret_material_hints", []))
+    config_score = int(response_indicators.get("high_value_config_score", 0) or 0)
+
+    if config_score >= 3 and any(marker in lowered_path for marker in ("config", "conf", "bootstrap", "extern", "widget")):
+        return True
+    if len(high_value_hints) >= 2 and bootstrap_hints:
+        return True
+    if secret_hints and any(token in lowered_path for token in ("config", "conf", "bootstrap", "widget", "livechat")):
+        return True
+    return False
+
+
+def _classify_cors_profile(host_role: str, allow_origin: str, allow_credentials: str) -> str:
+    """Classify CORS findings into analyst-meaningful buckets."""
+    origin = _safe_text(allow_origin).strip()
+    credentials_allowed = _safe_text(allow_credentials).strip().lower() == "true"
+
+    if origin == "*":
+        return "wildcard_origin_cors"
+    if host_role in {"third_party_telemetry", "third_party_marketing"}:
+        return "third_party_telemetry_cors"
+    if host_role == "first_party_asset_or_cdn":
+        return "asset_cors"
+    if host_role == "first_party_app" and credentials_allowed:
+        return "first_party_credentialed_cors"
+    if host_role == "first_party_app":
+        return "first_party_non_credentialed_cors"
+    return "external_cors"
+
+
 def _extract_response_indicator_summary(response_body_keys: list[str], response_body_text: str) -> dict[str, object]:
     """Build compact response-side indicator summaries."""
     response_urls = _extract_urls(response_body_text)
+    high_value_config_hints = _dedupe_preserve_order(
+        [key for key in response_body_keys if HIGH_VALUE_CONFIG_KEY_PATTERN.search(key)]
+    )[:15]
+    bootstrap_hints = _dedupe_preserve_order(
+        [key for key in response_body_keys if BOOTSTRAP_KEY_PATTERN.search(key)]
+    )[:15]
+    secret_material_hints = _dedupe_preserve_order(
+        [key for key in response_body_keys if SECRETISH_KEY_PATTERN.search(key)]
+    )[:15]
+    config_score = 0
+    if high_value_config_hints:
+        config_score += 2
+    if bootstrap_hints:
+        config_score += 1
+    if secret_material_hints:
+        config_score += 1
     return {
         "response_url_count": len(response_urls),
         "storage_link_count": len([url for url in response_urls if _is_storage_link(url)]),
@@ -952,6 +1511,10 @@ def _extract_response_indicator_summary(response_body_keys: list[str], response_
             [key for key in response_body_keys if ENV_CONFIG_PATTERN.search(key)]
         )[:15],
         "object_id_hints": _dedupe_preserve_order(OBJECT_ID_PATTERN.findall(response_body_text))[:15],
+        "high_value_config_hints": high_value_config_hints,
+        "bootstrap_hints": bootstrap_hints,
+        "secret_material_hints": secret_material_hints,
+        "high_value_config_score": config_score,
     }
 
 
@@ -1008,18 +1571,87 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
     bearer_tokens: set[str] = set()
     jwts: set[str] = set()
     cookies: set[str] = set()
+    cookie_inventory: set[str] = set()
     csrf_tokens: set[str] = set()
     api_key_like_values: set[str] = set()
     session_identifiers: set[str] = set()
     session_token_like_values: set[str] = set()
     csrf_like_values: set[str] = set()
     generic_secret_like_values: set[str] = set()
+    token_findings: list[dict[str, str]] = []
+    seen_token_findings: set[tuple[str, str, str, str, str]] = set()
+    cookie_findings: list[dict[str, object]] = []
+    seen_cookie_findings: set[tuple[str, str, str, bool, bool, str]] = set()
+    parameter_findings: list[dict[str, object]] = []
+    seen_parameter_findings: set[tuple[str, str, str, str]] = set()
+
+    def add_token_finding(
+        label: str,
+        value: str,
+        found_in: str,
+        endpoint_path: str,
+        endpoint_url: str,
+        source_name: str = "",
+    ) -> None:
+        cleaned_value = _safe_text(value).strip()
+        if not cleaned_value:
+            return
+        key = (label, cleaned_value, found_in, endpoint_path, endpoint_url)
+        if key in seen_token_findings:
+            return
+        seen_token_findings.add(key)
+        artifact_type, artifact_label = _classify_auth_artifact(label, found_in, cleaned_value, endpoint_url, source_name)
+        token_findings.append(
+            {
+                "label": label,
+                "value": cleaned_value,
+                "found_in": found_in,
+                "endpoint": endpoint_path,
+                "url": endpoint_url,
+                "source_name": source_name,
+                "artifact_type": artifact_type,
+                "artifact_label": artifact_label,
+            }
+        )
+
+    def add_cookie_finding(
+        name: str,
+        *,
+        domain: str = "",
+        path: str = "",
+        secure: bool = False,
+        httponly: bool = False,
+        samesite: str = "",
+        source: str = "",
+        value: str = "",
+    ) -> None:
+        cookie_name = _safe_text(name).strip()
+        if not cookie_name:
+            return
+        finding_key = (cookie_name, domain, path, secure, httponly, samesite)
+        if finding_key in seen_cookie_findings:
+            return
+        seen_cookie_findings.add(finding_key)
+        cookie_findings.append(
+            {
+                "name": cookie_name,
+                "domain": _safe_text(domain).strip(),
+                "path": _safe_text(path).strip(),
+                "secure": secure,
+                "httponly": httponly,
+                "samesite": _safe_text(samesite).strip(),
+                "source": source,
+                "value": _safe_text(value),
+            }
+        )
 
     for entry in entries:
         if not isinstance(entry, dict):
             continue
 
         host = _safe_text(entry.get("host", ""))
+        endpoint_path = _safe_text(entry.get("path", ""))
+        endpoint_url = _safe_text(entry.get("url", ""))
         request_headers = _as_headers(entry.get("request_headers", {}))
         response_headers = _as_headers(entry.get("response_headers", {}))
         request_body_text = _safe_text(entry.get("request_body_text", ""))
@@ -1027,11 +1659,32 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
         request_body_keys = _as_string_list(entry.get("request_body_keys", []))
         response_body_keys = _as_string_list(entry.get("response_body_keys", []))
         request_cookie_names = _as_string_list(entry.get("request_cookie_names", []))
+        request_cookie_details = entry.get("request_cookie_details", [])
         response_cookie_names = _as_string_list(entry.get("response_set_cookie_names", []))
+        query_param_samples = entry.get("query_param_samples", {})
+        response_cookie_details = entry.get("response_set_cookie_details", [])
         request_cookie_pairs = _extract_cookie_pairs(_find_header_value(request_headers, "Cookie"))
         response_cookie_pairs = _extract_set_cookie_pairs(_find_header_value(response_headers, "Set-Cookie"))
         telemetry_request_body = _is_telemetry_host(host) and _is_probably_compressed(request_body_text)
         telemetry_response_body = _is_telemetry_host(host) and _is_probably_compressed(response_body_text)
+
+        if isinstance(query_param_samples, dict):
+            for param_name, samples in query_param_samples.items():
+                sample_values = _as_string_list(samples)
+                sample_value = sample_values[0] if sample_values else ""
+                classification, label, sensitive = _classify_parameter_name(_safe_text(param_name))
+                _add_parameter_finding(
+                    parameter_findings,
+                    seen_parameter_findings,
+                    name=_safe_text(param_name),
+                    value=sample_value,
+                    source="query parameter",
+                    endpoint_path=endpoint_path,
+                    endpoint_url=endpoint_url,
+                )
+                if sensitive and sample_value:
+                    token_label = "STATE" if _safe_text(param_name).lower() == "state" else label.upper()
+                    add_token_finding(token_label, sample_value, "Query parameter", endpoint_path, endpoint_url, _safe_text(param_name))
 
         authorization_value = _find_header_value(request_headers, "Authorization")
         if authorization_value:
@@ -1040,8 +1693,12 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
                 token = authorization_value[7:].strip()
                 if token:
                     bearer_tokens.add(token)
+                    add_token_finding("BEARER TOKEN", token, "Authorization header", endpoint_path, endpoint_url)
+            elif authorization_value.lower().startswith("basic "):
+                add_token_finding("BASIC AUTH", authorization_value, "Authorization header", endpoint_path, endpoint_url, "authorization")
             for match in _find_high_confidence_jwts(authorization_value):
                 jwts.add(match)
+                add_token_finding("JWT", match, "Authorization header", endpoint_path, endpoint_url, "authorization")
 
         for header_name, header_value in _header_items(request_headers):
             if CSRF_NAME_PATTERN.search(header_name) and header_value:
@@ -1055,13 +1712,18 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
                 for value in _extract_api_key_like_values(header_value):
                     api_key_like_values.add(value)
                     generic_secret_like_values.add(value)
+                    label = "API KEY" if "key" in header_name.lower() else "SECRET"
+                    add_token_finding(label, value, f"{header_name} header", endpoint_path, endpoint_url, header_name)
 
             for match in _find_high_confidence_jwts(header_value):
                 jwts.add(match)
+                add_token_finding("JWT", match, f"{header_name} header", endpoint_path, endpoint_url, header_name)
 
             for value in _extract_api_key_like_values(header_value):
                 api_key_like_values.add(value)
                 generic_secret_like_values.add(value)
+                label = "API KEY" if "key" in header_name.lower() else "SECRET"
+                add_token_finding(label, value, f"{header_name} header", endpoint_path, endpoint_url, header_name)
 
         for header_name, header_value in _header_items(response_headers):
             if _looks_like_session_name(header_name):
@@ -1070,8 +1732,11 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
             for value in _extract_api_key_like_values(header_value):
                 api_key_like_values.add(value)
                 generic_secret_like_values.add(value)
+                label = "API KEY" if "key" in header_name.lower() else "SECRET"
+                add_token_finding(label, value, f"{header_name} header", endpoint_path, endpoint_url, header_name)
 
         for cookie_name in request_cookie_names + response_cookie_names:
+            cookie_inventory.add(cookie_name)
             if _is_tracking_cookie_name(cookie_name):
                 continue
             cookies.add(cookie_name)
@@ -1080,7 +1745,26 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
             if _looks_like_session_name(cookie_name):
                 session_identifiers.add(cookie_name)
 
+        for cookie_name, cookie_value in request_cookie_pairs:
+            cookie_inventory.add(cookie_name)
+            add_cookie_finding(cookie_name, source="request_cookie_header", value=cookie_value)
+
+        for cookie_detail in request_cookie_details if isinstance(request_cookie_details, list) else []:
+            if not isinstance(cookie_detail, dict):
+                continue
+            add_cookie_finding(
+                str(cookie_detail.get("name", "")),
+                domain=str(cookie_detail.get("domain", "")),
+                path=str(cookie_detail.get("path", "")),
+                secure=bool(cookie_detail.get("secure", False)),
+                httponly=bool(cookie_detail.get("httponly", False)),
+                samesite=str(cookie_detail.get("samesite", "")),
+                source="request_cookie",
+                value=str(cookie_detail.get("value", "")),
+            )
+
         for cookie_name, cookie_value in request_cookie_pairs + response_cookie_pairs:
+            cookie_inventory.add(cookie_name)
             if _is_tracking_cookie_name(cookie_name):
                 continue
             if _looks_like_session_name(cookie_name):
@@ -1088,18 +1772,46 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
                 if _is_high_confidence_jwt(cookie_value):
                     jwts.add(cookie_value)
                     session_token_like_values.add(cookie_value)
+                    add_token_finding("JWT", cookie_value, f"{cookie_name} cookie", endpoint_path, endpoint_url, cookie_name)
                 elif _is_high_confidence_token(cookie_value):
                     session_token_like_values.add(cookie_value)
+                    add_token_finding("SESSION TOKEN", cookie_value, f"{cookie_name} cookie", endpoint_path, endpoint_url, cookie_name)
             if cookie_name.lower() == "token":
                 if _is_high_confidence_jwt(cookie_value):
                     jwts.add(cookie_value)
                     session_token_like_values.add(cookie_value)
+                    add_token_finding("JWT", cookie_value, f"{cookie_name} cookie", endpoint_path, endpoint_url, cookie_name)
                 elif _is_high_confidence_token(cookie_value):
                     session_token_like_values.add(cookie_value)
+                    add_token_finding("SESSION TOKEN", cookie_value, f"{cookie_name} cookie", endpoint_path, endpoint_url, cookie_name)
+
+        for cookie_detail in response_cookie_details if isinstance(response_cookie_details, list) else []:
+            if not isinstance(cookie_detail, dict):
+                continue
+            add_cookie_finding(
+                str(cookie_detail.get("name", "")),
+                domain=str(cookie_detail.get("domain", "")),
+                path=str(cookie_detail.get("path", "")),
+                secure=bool(cookie_detail.get("secure", False)),
+                httponly=bool(cookie_detail.get("httponly", False)),
+                samesite=str(cookie_detail.get("samesite", "")),
+                source="set-cookie",
+                value=str(cookie_detail.get("value", "")),
+            )
 
         for body_key in request_body_keys + response_body_keys:
             if CSRF_NAME_PATTERN.search(body_key):
                 csrf_tokens.add(body_key)
+            if any(token in body_key.lower() for token in ("state", "client_id", "clientid", "accountid", "account_id", "email", "token", "pid", "bs", "cas")):
+                _add_parameter_finding(
+                    parameter_findings,
+                    seen_parameter_findings,
+                    name=body_key,
+                    value="",
+                    source="body field",
+                    endpoint_path=endpoint_path,
+                    endpoint_url=endpoint_url,
+                )
 
         body_texts: list[str] = []
         if not telemetry_request_body:
@@ -1108,8 +1820,11 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
             body_texts.append(response_body_text)
 
         for text in body_texts:
+            found_in = "Request body" if text == request_body_text else "Response body"
+            source_name = "request_body" if text == request_body_text else "response_body"
             for match in _find_high_confidence_jwts(text):
                 jwts.add(match)
+                add_token_finding("JWT", match, found_in, endpoint_path, endpoint_url, source_name)
             for value in _extract_csrf_values_from_text(text):
                 csrf_tokens.add(value)
                 csrf_like_values.add(value)
@@ -1118,6 +1833,7 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
                     jwts.add(secret_value)
                     if "token" in secret_name:
                         session_token_like_values.add(secret_value)
+                    add_token_finding("JWT", secret_value, found_in, endpoint_path, endpoint_url, secret_name)
                     continue
                 if CSRF_NAME_PATTERN.search(secret_name):
                     csrf_like_values.add(secret_value)
@@ -1125,8 +1841,10 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
                 if "token" in secret_name or "secret" in secret_name:
                     if _is_high_confidence_token(secret_value):
                         generic_secret_like_values.add(secret_value)
+                        add_token_finding("SECRET", secret_value, found_in, endpoint_path, endpoint_url, secret_name)
                 if "api" in secret_name or "key" in secret_name or secret_name == "prefix":
                     generic_secret_like_values.add(secret_value)
+                    add_token_finding("API KEY", secret_value, found_in, endpoint_path, endpoint_url, secret_name)
 
         api_key_like_values.update(generic_secret_like_values)
 
@@ -1135,12 +1853,16 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
         "bearer_tokens": _sorted_unique(bearer_tokens),
         "jwts": _sorted_unique(jwts),
         "cookies": _sorted_unique(cookies),
+        "cookie_inventory": _sorted_unique(cookie_inventory),
         "csrf_tokens": _sorted_unique(csrf_tokens),
         "api_key_like_values": _sorted_unique(api_key_like_values),
         "session_identifiers": _sorted_unique(session_identifiers),
         "session_token_like_values": _sorted_unique(session_token_like_values),
         "csrf_like_values": _sorted_unique(csrf_like_values),
         "generic_secret_like_values": _sorted_unique(generic_secret_like_values),
+        "token_findings": token_findings,
+        "cookie_findings": cookie_findings,
+        "parameter_findings": parameter_findings,
     }
 
 
@@ -1161,7 +1883,16 @@ def extract_endpoints(entries: list[dict[str, object]]) -> list[dict[str, object
 
         request_headers = _as_headers(entry.get("request_headers", {}))
         request_cookie_names = _as_string_list(entry.get("request_cookie_names", []))
-        request_cookie_names = [name for name in request_cookie_names if not _is_tracking_cookie_name(name)]
+        request_cookie_names.extend(
+            [
+                _safe_text(item.get("name", ""))
+                for item in entry.get("request_cookie_details", [])
+                if isinstance(item, dict) and _safe_text(item.get("name", ""))
+            ]
+        )
+        request_cookie_names = _dedupe_preserve_order(
+            [name for name in request_cookie_names if not _is_tracking_cookie_name(name)]
+        )
         auth_present = _request_uses_auth(request_headers, request_cookie_names)
         status = _normalize_status(entry.get("status", ""))
         scheme = _safe_text(entry.get("scheme", ""))
@@ -1179,6 +1910,9 @@ def extract_endpoints(entries: list[dict[str, object]]) -> list[dict[str, object
         response_headers = _as_headers(entry.get("response_headers", {}))
         entry_index_value = entry.get("entry_index", "")
         entry_index = int(entry_index_value) if isinstance(entry_index_value, int) else None
+        initiator_url = _safe_text(entry.get("initiator_url", ""))
+        initiator_chunk_name = _safe_text(entry.get("initiator_chunk_name", ""))
+        lazy_route_hint = _safe_text(entry.get("lazy_route_hint", ""))
 
         if key not in endpoints:
             endpoints[key] = {
@@ -1211,6 +1945,16 @@ def extract_endpoints(entries: list[dict[str, object]]) -> list[dict[str, object
                     "role_hints": [],
                     "config_hints": [],
                     "object_id_hints": [],
+                    "high_value_config_hints": [],
+                    "bootstrap_hints": [],
+                    "secret_material_hints": [],
+                    "high_value_config_score": 0,
+                },
+                "provenance_hints": {
+                    "initiated_by_scripts": [],
+                    "initiated_by_chunks": [],
+                    "script_host_roles": [],
+                    "lazy_route_hints": [],
                 },
                 "status": "",
                 "auth_present": False,
@@ -1257,6 +2001,35 @@ def extract_endpoints(entries: list[dict[str, object]]) -> list[dict[str, object
             if not last_seen or started_at > last_seen:
                 endpoint["last_seen_at"] = started_at
 
+        provenance_hints = endpoint.get("provenance_hints", {})
+        provenance_map = provenance_hints if isinstance(provenance_hints, dict) else {}
+        script_urls = _as_string_list(provenance_map.get("initiated_by_scripts", []))
+        if initiator_url and initiator_url not in script_urls:
+            script_urls.append(initiator_url)
+        provenance_map["initiated_by_scripts"] = script_urls
+
+        chunk_names = _as_string_list(provenance_map.get("initiated_by_chunks", []))
+        if initiator_chunk_name and initiator_chunk_name not in chunk_names:
+            chunk_names.append(initiator_chunk_name)
+        provenance_map["initiated_by_chunks"] = chunk_names
+
+        route_hints = _as_string_list(provenance_map.get("lazy_route_hints", []))
+        if lazy_route_hint and lazy_route_hint not in route_hints:
+            route_hints.append(lazy_route_hint)
+        provenance_map["lazy_route_hints"] = route_hints
+
+        script_roles = _as_string_list(provenance_map.get("script_host_roles", []))
+        if initiator_url:
+            parsed_initiator = urlparse(initiator_url)
+            initiator_host = _sanitize_host(parsed_initiator.hostname or parsed_initiator.netloc)
+            if initiator_host:
+                inferred_asset_hosts = {initiator_host} if initiator_host.startswith(("cdn.", "assets.", "static.")) else set()
+                initiator_role = _classify_host_role(initiator_host, {host}, inferred_asset_hosts)
+                if initiator_role and initiator_role not in script_roles:
+                    script_roles.append(initiator_role)
+        provenance_map["script_host_roles"] = script_roles
+        endpoint["provenance_hints"] = provenance_map
+
         flags = _as_string_list(endpoint.get("flags", []))
         lower_path = path.lower()
 
@@ -1278,6 +2051,8 @@ def extract_endpoints(entries: list[dict[str, object]]) -> list[dict[str, object
             flags = _add_flag(flags, "cors")
         if any(hint in lower_path for hint in INTERESTING_PATH_HINTS):
             flags = _add_flag(flags, "config_like")
+        if _looks_like_auth_bootstrap_probe(path, status, response_body_text):
+            flags = _add_flag(flags, "auth_bootstrap_probe")
 
         endpoint["flags"] = flags
         endpoint["categories"] = _dedupe_preserve_order(
@@ -1312,7 +2087,27 @@ def extract_endpoints(entries: list[dict[str, object]]) -> list[dict[str, object
             _as_string_list(indicator_map.get("object_id_hints", []))
             + _as_string_list(incoming_indicators["object_id_hints"])
         )
+        indicator_map["high_value_config_hints"] = _dedupe_preserve_order(
+            _as_string_list(indicator_map.get("high_value_config_hints", []))
+            + _as_string_list(incoming_indicators["high_value_config_hints"])
+        )
+        indicator_map["bootstrap_hints"] = _dedupe_preserve_order(
+            _as_string_list(indicator_map.get("bootstrap_hints", []))
+            + _as_string_list(incoming_indicators["bootstrap_hints"])
+        )
+        indicator_map["secret_material_hints"] = _dedupe_preserve_order(
+            _as_string_list(indicator_map.get("secret_material_hints", []))
+            + _as_string_list(incoming_indicators["secret_material_hints"])
+        )
+        indicator_map["high_value_config_score"] = max(
+            int(indicator_map.get("high_value_config_score", 0) or 0),
+            int(incoming_indicators["high_value_config_score"]),
+        )
         endpoint["response_indicators"] = indicator_map
+
+        if _is_high_value_config_endpoint(path, indicator_map):
+            endpoint["flags"] = _add_flag(_as_string_list(endpoint.get("flags", [])), "high_value_config")
+            endpoint["categories"] = _add_flag(_as_string_list(endpoint.get("categories", [])), "config_bootstrap")
 
         statuses_seen = _as_string_list(endpoint.get("statuses_seen", []))
         endpoint["status"] = _representative_status(statuses_seen)
@@ -1385,32 +2180,40 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
     redirects: list[dict[str, object]] = []
     cors: list[dict[str, object]] = []
     errors: list[dict[str, object]] = []
+    auth_bootstrap_probes: list[dict[str, object]] = []
+    telemetry_endpoints: list[dict[str, object]] = []
     storage_links: list[str] = []
     third_party_hosts: list[str] = []
+    reference_hosts: list[str] = []
+    host_roles: list[dict[str, str]] = []
     config_like: list[dict[str, object]] = []
     interesting_urls: list[str] = []
     discovered_api_like_paths: list[str] = []
     discovered_subdomains: list[str] = []
     route_reference_hints: list[str] = []
+    frontend_routes: list[str] = []
+    hash_route_hints: list[str] = []
     script_reference_hints: list[dict[str, object]] = []
+    script_provenance_hints: list[dict[str, object]] = []
     seen_redirects: set[tuple[str, str, str, str]] = set()
     seen_cors: set[tuple[str, str]] = set()
     seen_errors: set[tuple[str, str, str, str]] = set()
+    seen_auth_bootstrap_probes: set[tuple[str, str, str]] = set()
+    seen_telemetry_endpoints: set[tuple[str, str, str]] = set()
+    seen_host_roles: set[tuple[str, str]] = set()
     seen_config_like: set[tuple[str, str, str]] = set()
     seen_script_references: set[tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = set()
+    seen_script_provenance: set[tuple[str, str, str, str, str]] = set()
 
-    primary_hosts = {
-        _safe_text(entry.get("host", ""))
-        for entry in entries
-        if isinstance(entry, dict) and _safe_text(entry.get("host", ""))
-    }
+    primary_app_hosts, asset_hosts = _infer_first_party_hosts(entries)
+    first_party_hosts = primary_app_hosts | asset_hosts
 
     for entry in entries:
         if not isinstance(entry, dict):
             continue
 
         method = _safe_text(entry.get("method", "")).upper()
-        host = _safe_text(entry.get("host", ""))
+        host = _sanitize_host(_safe_text(entry.get("host", "")))
         path = _safe_text(entry.get("path", ""))
         sample_url = _safe_text(entry.get("url", ""))
         status = _normalize_status(entry.get("status", ""))
@@ -1422,7 +2225,41 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
         redirect_target = _safe_text(entry.get("redirect_target", ""))
         content_type = _safe_text(entry.get("content_type", ""))
         mime_type = _safe_text(entry.get("mime_type", ""))
+        initiator_url = _safe_text(entry.get("initiator_url", ""))
+        initiator_chunk_name = _safe_text(entry.get("initiator_chunk_name", ""))
+        lazy_route_hint = _safe_text(entry.get("lazy_route_hint", ""))
         telemetry_host = _is_telemetry_host(host)
+        host_role = _classify_host_role(host, primary_app_hosts, asset_hosts)
+        host_role_key = (host, host_role)
+        if host and host_role_key not in seen_host_roles:
+            seen_host_roles.add(host_role_key)
+            host_roles.append({"host": host, "role": host_role})
+
+        if telemetry_host or host_role in {"third_party_telemetry", "third_party_marketing"}:
+            telemetry_key = (method, host, path)
+            if telemetry_key not in seen_telemetry_endpoints:
+                seen_telemetry_endpoints.add(telemetry_key)
+                telemetry_endpoints.append(
+                    {
+                        "method": method,
+                        "host": host,
+                        "path": path,
+                        "sample_url": sample_url,
+                        "role": host_role,
+                    }
+                )
+
+        parsed_sample = urlparse(sample_url)
+        if parsed_sample.fragment:
+            for route in _extract_hash_route_hints(f"#{parsed_sample.fragment}"):
+                hash_route_hints.append(route)
+                if not _is_api_like_path(route[1:]):
+                    if _is_frontend_route_candidate(route[1:]):
+                        frontend_routes.append(route)
+
+        request_path_hint = _normalize_path_hint(path)
+        if request_path_hint and _is_frontend_route_candidate(request_path_hint):
+            frontend_routes.append(request_path_hint)
 
         if redirect_target:
             redirect_key = (method, host, path, redirect_target)
@@ -1440,29 +2277,57 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
                 )
             if _is_useful_interesting_url(redirect_target):
                 interesting_urls.append(redirect_target)
-            redirect_paths = _extract_paths_from_urls([redirect_target], primary_hosts)
+            redirect_paths = _extract_paths_from_urls([redirect_target], first_party_hosts)
             route_reference_hints.extend(redirect_paths)
             discovered_api_like_paths.extend([path_hint for path_hint in redirect_paths if _is_api_like_path(path_hint)])
-            discovered_subdomains.extend(_extract_subdomain_candidates(redirect_target, primary_hosts))
+            frontend_routes.extend([path_hint for path_hint in redirect_paths if _is_frontend_route_candidate(path_hint)])
+            discovered_subdomains.extend(_extract_subdomain_candidates(redirect_target, first_party_hosts))
+            hash_route_hints.extend(_extract_hash_route_hints(redirect_target))
 
         cors_headers = {
             "allow_origin": _find_header_value(response_headers, "Access-Control-Allow-Origin"),
             "allow_credentials": _find_header_value(response_headers, "Access-Control-Allow-Credentials"),
             "expose_headers": _find_header_value(response_headers, "Access-Control-Expose-Headers"),
         }
-        if not telemetry_host and (method == "OPTIONS" or any(cors_headers.values())):
+        if method == "OPTIONS" or any(cors_headers.values()):
             cors_key = (host, path)
             if cors_key not in seen_cors:
                 seen_cors.add(cors_key)
+                cors_profile = _classify_cors_profile(
+                    host_role,
+                    cors_headers["allow_origin"],
+                    cors_headers["allow_credentials"],
+                )
                 cors.append(
                     {
                         "method": method,
                         "host": host,
                         "path": path,
                         "sample_url": sample_url,
+                        "host_role": host_role,
+                        "cors_profile": cors_profile,
                         "allow_origin": cors_headers["allow_origin"],
                         "allow_credentials": cors_headers["allow_credentials"],
                         "expose_headers": cors_headers["expose_headers"],
+                    }
+                )
+
+        if initiator_url or initiator_chunk_name or lazy_route_hint:
+            provenance_key = (method, host, path, initiator_url, initiator_chunk_name)
+            if provenance_key not in seen_script_provenance:
+                seen_script_provenance.add(provenance_key)
+                parsed_initiator = urlparse(initiator_url) if initiator_url else urlparse("")
+                initiator_host = _sanitize_host(parsed_initiator.hostname or parsed_initiator.netloc)
+                script_provenance_hints.append(
+                    {
+                        "method": method,
+                        "host": host,
+                        "path": path,
+                        "sample_url": sample_url,
+                        "initiated_by_script": initiator_url,
+                        "initiated_by_chunk": initiator_chunk_name,
+                        "script_host_role": _classify_host_role(initiator_host, primary_app_hosts, asset_hosts) if initiator_host else "",
+                        "lazy_route_hint": lazy_route_hint,
                     }
                 )
 
@@ -1489,6 +2354,21 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
                         },
                     }
                 )
+            if _looks_like_auth_bootstrap_probe(path, status, response_body_text):
+                bootstrap_key = (method, host, path)
+                if bootstrap_key not in seen_auth_bootstrap_probes:
+                    seen_auth_bootstrap_probes.add(bootstrap_key)
+                    auth_bootstrap_probes.append(
+                        {
+                            "status": status,
+                            "method": method,
+                            "host": host,
+                            "path": path,
+                            "sample_url": sample_url,
+                            "response": _summarize_text_snippet(response_body_text),
+                            "note": "Unauthenticated bootstrap/session-state probe observed during app startup flow",
+                        }
+                    )
 
         extracted_urls: list[str] = []
         extracted_paths: list[str] = []
@@ -1503,23 +2383,26 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
         for text in request_texts + response_texts:
             extracted_urls.extend(_extract_urls(text))
             extracted_urls.extend(_extract_relative_url_hints(text))
+            hash_route_hints.extend(_extract_hash_route_hints(text))
 
         header_texts = _relevant_header_texts(request_headers) + _relevant_header_texts(response_headers)
         for text in header_texts:
             extracted_urls.extend(_extract_urls(text))
             extracted_urls.extend(_extract_relative_url_hints(text))
+            hash_route_hints.extend(_extract_hash_route_hints(text))
 
         location_header = _find_header_value(response_headers, "Location")
         if location_header:
             extracted_urls.append(location_header)
 
-        extracted_paths.extend(_extract_paths_from_urls(extracted_urls, primary_hosts))
+        extracted_paths.extend(_extract_paths_from_urls(extracted_urls, first_party_hosts))
 
         for text in request_texts + response_texts + header_texts:
-            mined_routes, mined_api_paths, mined_hosts = _mine_discovery_hints_from_text(text, primary_hosts)
+            mined_routes, mined_api_paths, mined_hosts = _mine_discovery_hints_from_text(text, first_party_hosts)
             extracted_paths.extend(mined_routes)
             discovered_api_like_paths.extend(mined_api_paths)
             discovered_subdomains.extend(mined_hosts)
+            frontend_routes.extend([route for route in mined_routes if _is_frontend_route_candidate(route)])
 
         for found_url in _limited_deduped(extracted_urls):
             if _is_useful_interesting_url(found_url):
@@ -1529,23 +2412,30 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
 
             parsed = urlparse(found_url)
             parsed_host = parsed.hostname or parsed.netloc
-            if parsed_host and _is_external_host(parsed_host, primary_hosts):
-                third_party_hosts.append(parsed_host)
             if parsed_host:
-                discovered_subdomains.extend(_extract_subdomain_candidates(parsed_host, primary_hosts))
+                sanitized_found_host = _sanitize_host(parsed_host)
+                if _is_reference_host(sanitized_found_host):
+                    reference_hosts.append(sanitized_found_host)
+                elif _is_external_host(parsed_host, first_party_hosts):
+                    third_party_hosts.append(sanitized_found_host)
+                discovered_subdomains.extend(_extract_subdomain_candidates(parsed_host, first_party_hosts))
 
-        if _is_external_host(host, primary_hosts):
+        if _is_reference_host(host):
+            reference_hosts.append(host)
+        elif _is_external_host(host, first_party_hosts):
             third_party_hosts.append(host)
 
         for route_hint in _limited_deduped(extracted_paths):
             route_reference_hints.append(route_hint)
             if _is_api_like_path(route_hint):
                 discovered_api_like_paths.append(route_hint)
+            elif _is_frontend_route_candidate(route_hint):
+                frontend_routes.append(route_hint)
 
         if not telemetry_host and _is_script_like_response(content_type, mime_type, response_body_text):
             script_paths, script_api_paths, script_hosts = _mine_discovery_hints_from_text(
                 response_body_text,
-                primary_hosts,
+                first_party_hosts,
                 limit=15,
             )
             if script_paths or script_api_paths or script_hosts:
@@ -1567,7 +2457,16 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
                     )
                 route_reference_hints.extend(script_paths)
                 discovered_api_like_paths.extend(script_api_paths)
+                frontend_routes.extend([route for route in script_paths if _is_frontend_route_candidate(route)])
                 discovered_subdomains.extend(script_hosts)
+
+        chunk_route_hint = _chunk_name_to_route_hint(initiator_chunk_name)
+        if chunk_route_hint:
+            frontend_routes.append(chunk_route_hint)
+        if lazy_route_hint:
+            lazy_route_path = _normalize_path_hint(f"/{lazy_route_hint.strip('/#')}")
+            if lazy_route_path and not _is_api_like_path(lazy_route_path):
+                frontend_routes.append(lazy_route_path)
 
         lower_path = path.lower()
         if not telemetry_host and (any(hint in lower_path for hint in INTERESTING_PATH_HINTS) or any(
@@ -1592,12 +2491,19 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
         "redirects": redirects,
         "cors": cors,
         "errors": errors,
+        "auth_bootstrap_probes": auth_bootstrap_probes,
+        "telemetry_endpoints": telemetry_endpoints,
         "storage_links": _dedupe_preserve_order(storage_links),
         "third_party_hosts": _dedupe_preserve_order(third_party_hosts),
+        "reference_hosts": _dedupe_preserve_order(reference_hosts),
+        "host_roles": host_roles,
         "config_like": config_like,
         "interesting_urls": _limited_deduped(interesting_urls, 50),
         "discovered_api_like_paths": _limited_deduped(discovered_api_like_paths, 50),
         "discovered_subdomains": _limited_deduped(discovered_subdomains, 50),
         "route_reference_hints": _limited_deduped(route_reference_hints, 50),
+        "frontend_routes": _limited_deduped(frontend_routes, 50),
+        "hash_route_hints": _limited_deduped(hash_route_hints, 25),
         "script_reference_hints": script_reference_hints[:10],
+        "script_provenance_hints": script_provenance_hints[:25],
     }

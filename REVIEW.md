@@ -1,67 +1,63 @@
-# HARVESTR Professional Review
+# HARVESTR Review
 
-## Executive Summary
+## Current Assessment
 
-HARVESTR is a strong, analyst-friendly Python recon utility with a clear pipeline:
+HARVESTR is now a credible operator-focused HAR recon utility with a practical separation between:
 
-`HAR -> parsed entries -> extracted intelligence -> scored tiers -> compact reports`
+- full-detail reports
+- compact summaries
+- important-only pentest/recon outputs
+- optional raw JSON exports
 
-The overall design is good. The modules are separated cleanly, the extractor is useful in real recon workflows, and the output format is clearly built for practical triage rather than raw data dumping.
+The project has moved beyond simple parsing and now models:
 
-The biggest opportunity is reliability hardening, not redesign. A few parsing and classification edge cases should be tightened, and the next major quality step is adding regression tests.
-
-## Overall Assessment
-
-- architecture: strong
-- practicality: strong
-- readability: strong
-- edge-case resilience: medium
-- test visibility: low
-- open-source readiness: strong after the current documentation pass
+- first-party vs external traffic
+- auth/session material
+- config/bootstrap response clues
+- route and provenance hints
+- vendor roles and telemetry separation
 
 ## Major Strengths
 
-- Clear separation between parsing, extraction, scoring, and output.
-- Good analyst-facing compact output strategy.
-- Useful treatment of GraphQL, route hints, and context signals.
-- Secret masking is handled with care in report output.
-- The tool already feels purposeful for pentesting and appsec workflows.
+- strong first-party endpoint extraction on real `/api_v2/...` traffic
+- improved token and cookie taxonomy
+- better host-role and vendor classification
+- compact plus full CORS output modes
+- important-only operator summaries with `--imp` and `--imp-d`
+- HAR-name-based output folders for cleaner repeated use
 
-## Key Findings
+## Main Remaining Risks
 
-### High Severity
+### Medium
 
-1. Session cookie detection misses common real-world names
-   - Reference: `extractor.py:14-17`, `extractor.py:688-697`
-   - The current session matcher does not cover names such as `sessionid`, which can cause cookie-based authenticated traffic to be under-classified.
+1. Status-behavior correlation is still heuristic
+   - `Statuses Seen: 200, 401` style modeling only appears when the capture contains enough matching evidence.
+   - Real-world auth/bootstrap flow correlation can still be improved.
 
-2. `Set-Cookie` fallback parsing is fragile around comma-bearing `Expires=` values
-   - Reference: `parser.py:234-266`
-   - Combined cookie headers can lose later cookies because commas are used both as separators and inside expiry timestamps.
+2. Discovery and third-party classification remain heuristic-heavy
+   - The current model is useful, but some edge cases will always depend on capture quality and app-specific patterns.
 
-### Medium Severity
+3. Important-layer curation still depends on rule quality
+   - The shortlist is much stricter now, but future changes should keep validating against noisy real HARs to avoid drift.
 
-3. Auth endpoint export is narrower than the detection logic
-   - Reference: `output.py:188-197`, `output.py:340-380`
-   - The main attack-surface output builds the auth bucket only from Tier 1 data, which can under-report valid auth-related routes.
+### Low
 
-4. Heuristic-heavy logic needs regression protection
-   - Reference: repository-wide
-   - The extraction layer is valuable, but without tests, heuristic improvements can unintentionally introduce regressions.
-
-### Low Severity
-
-5. `extractor.py` is growing into a multi-domain module
-   - The file is still understandable, but splitting it later by concern would improve long-term maintainability.
+4. `extractor.py` and `output.py` remain large modules
+   - They are still readable, but long-term maintainability would benefit from splitting by concern.
 
 ## Recommended Next Steps
 
-1. Expand session cookie matching.
-2. Harden `Set-Cookie` parsing.
-3. Broaden auth endpoint reporting logic.
-4. Add parser and scorer regression tests.
-5. Consider future extractor modularization.
+1. Improve success/failure behavior correlation for the same endpoint family.
+2. Add more regression fixtures for noisy real-world HAR patterns.
+3. Expand host-role coverage for long-tail vendors.
+4. Keep refining important-layer grouping so it stays compact under larger captures.
 
-## Final Verdict
+## Bottom Line
 
-HARVESTR already has a solid core and a clear audience. It is credible as an open-source recon utility now, and it will become much more robust once parser edge cases and automated tests are added.
+HARVESTR is now good enough to be genuinely useful on large real captures, especially when used with:
+
+- full reports for deep review
+- `--imp` for shortlist triage
+- `--imp-d` for single-file operator handoff
+
+The next quality jump is not a redesign. It is continued real-HAR validation plus tighter regression protection.

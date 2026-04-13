@@ -1,30 +1,51 @@
 # Security Policy
 
-HARVESTR is a defensive and research-oriented analysis tool for reviewing HTTP Archive (`.har`) traffic.
+HARVESTR is a defensive and research-oriented CLI for analyzing HAR traffic.
 
-## Supported Scope
+Because HAR files can contain live secrets, security handling matters at both the parser level and the documentation level.
 
-Security reports are welcome for:
+## In Scope
 
-- unsafe secret handling in output
-- path traversal or unsafe file handling
-- denial-of-service issues from malformed HAR input
-- parser flaws that could cause unintended data exposure
+Please report issues such as:
 
-## Please Do Not Publicly Post
+- unsafe handling of live secrets in generated output
+- path traversal or unsafe file-writing behavior
+- denial-of-service behavior from malformed HAR input
+- parser flaws that could leak unintended data
+- report-generation bugs that expose more than the user asked for
 
-- live bearer tokens
-- session cookies
+## Not For Public Issues
+
+Do not post these publicly:
+
+- real bearer tokens
+- real session cookies
 - real customer HAR files
-- sensitive target details from active assessments
+- generated output from active targets
+- sensitive pentest details from ongoing engagements
 
 ## Reporting
 
-Please report sensitive issues privately to the repository owner through GitHub security reporting or a private contact channel listed on the maintainer profile.
+Please use GitHub security reporting or another private contact path controlled by the maintainer.
 
-When reporting, include:
+Include:
 
 - impact summary
-- affected version or commit
+- affected commit or version
 - reproduction steps
-- sanitized proof of concept
+- sanitized sample
+- expected vs actual behavior
+
+## Operator Reminder
+
+If you use HARVESTR on a real HAR captured with sensitive data included, generated outputs may also contain sensitive material by design.
+
+Treat these as sensitive artifacts:
+
+- `tokens.txt`
+- `cookies.txt`
+- `discovery.txt`
+- `important/*`
+- `raw/*.json`
+
+Do not upload them publicly unless sanitized.

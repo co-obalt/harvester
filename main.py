@@ -24,6 +24,11 @@ def build_argument_parser() -> argparse.ArgumentParser:
         description="HARVESTR: parse a HAR file and extract prioritized recon findings."
     )
     parser.add_argument("--har", required=True, help="Path to the .har file to parse.")
+    parser.add_argument("--json", action="store_true", help="Also write raw JSON output files.")
+    parser.add_argument("--imp", action="store_true", help="Write important-only pentest/recon summaries into output/important/.")
+    parser.add_argument("--imp-d", action="store_true", help="Write a single important-only dump file into output/important/.")
+    parser.add_argument("--imp-include-telemetry", action="store_true", help="Include telemetry-related items in important output.")
+    parser.add_argument("--imp-include-captcha", action="store_true", help="Include captcha/security bootstrap items in important output.")
     return parser
 
 
@@ -53,7 +58,15 @@ def main() -> int:
         graphql_ops = extract_graphql(entries)
         context_signals = extract_context_signals(entries)
         scored_data = score_and_tier(endpoints, auth_artifacts, graphql_ops, context_signals)
-        output_summary = write_output(scored_data, har_path.parent / "output")
+        output_summary = write_output(
+            scored_data,
+            har_path.parent / f"{har_path.stem}_output",
+            write_json=args.json,
+            write_imp=args.imp,
+            write_imp_dump=args.imp_d,
+            imp_include_telemetry=args.imp_include_telemetry,
+            imp_include_captcha=args.imp_include_captcha,
+        )
     except (FileNotFoundError, ValueError, OSError, json.JSONDecodeError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
@@ -72,9 +85,34 @@ def main() -> int:
     print(f"Third-Party Hosts    : {output_summary['total_third_party_hosts']}")
     print()
     print("Output files written:")
-    print(f"Core Attack Surface  : {output_summary['core_attack_surface']}")
-    print(f"Context Signals      : {output_summary['context_signals']}")
-    print(f"Evidence Index       : {output_summary['evidence_index']}")
+    print(f"Subdomains           : {output_summary['subdomains']}")
+    print(f"Endpoints            : {output_summary['endpoints']}")
+    print(f"Tokens               : {output_summary['tokens']}")
+    print(f"Cookies              : {output_summary['cookies']}")
+    print(f"CORS                 : {output_summary['cors']}")
+    if "cors_full" in output_summary:
+        print(f"CORS Full            : {output_summary['cors_full']}")
+    print(f"Errors               : {output_summary['errors']}")
+    print(f"Third-Party          : {output_summary['third_party']}")
+    print(f"Discovery            : {output_summary['discovery']}")
+    if args.imp:
+        print("Important Summaries  :")
+        for key in (
+            "00_important_findings",
+            "01_high_value_tokens",
+            "02_emails_and_accounts",
+            "03_high_value_endpoints",
+            "04_auth_and_session_clues",
+            "05_high_value_response_data",
+            "06_follow_up_pointers",
+        ):
+            print(f"  {key:<22} {output_summary[key]}")
+    if args.imp_d:
+        print(f"Important Dump       : {output_summary['important_dump']}")
+    if args.json:
+        print(f"Core Attack Surface  : {output_summary['core_attack_surface']}")
+        print(f"Context Signals      : {output_summary['context_signals']}")
+        print(f"Evidence Index       : {output_summary['evidence_index']}")
 
     return 0
 

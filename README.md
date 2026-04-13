@@ -1,19 +1,15 @@
 # HARVESTR
 
-HARVESTR is a Python CLI for turning raw browser traffic into prioritized recon intelligence.
+HARVESTR is a Python CLI that turns browser HAR captures into recon-focused intelligence for pentesting, appsec review, and operator-led traffic analysis.
 
-Instead of manually digging through a noisy `.har` file, HARVESTR extracts the parts that usually matter first during security review: high-value endpoints, auth and session artifacts, GraphQL operations, CORS and redirect signals, third-party hosts, and analyst-friendly evidence buckets.
+It is designed for the moment after you export a real `.har` file and need answers quickly:
 
-It was shaped around real pentesting-style workflows, but it is also useful for bug bounty research, appsec triage, security engineering, and developer-led API visibility.
-
-## Why Use HARVESTR
-
-- Converts large HAR captures into a structured recon summary
-- Highlights high-priority routes instead of forcing manual traffic review
-- Surfaces auth/session clues that often matter early in testing
-- Pulls out GraphQL operations and schema hints
-- Preserves medium- and low-priority evidence for later follow-up
-- Produces compact JSON reports that are easy to script against
+- what first-party APIs exist
+- what auth/session material was seen
+- what config/bootstrap responses matter
+- what routes/pages were exposed
+- what third-party services are in play
+- what deserves immediate follow-up
 
 ## Who It Is For
 
@@ -21,17 +17,28 @@ It was shaped around real pentesting-style workflows, but it is also useful for 
 - bug bounty hunters
 - red teamers
 - application security engineers
-- backend and platform engineers investigating application traffic
+- developers investigating complex web traffic
 
-## Core Capabilities
+## Core Design
 
-- HAR parsing and normalization
-- endpoint aggregation by method, host, and path
-- auth artifact extraction
-- GraphQL operation discovery
-- redirect, CORS, error, config, and discovery-hint mining
-- Tier 1 / Tier 2 / Tier 3 prioritization
-- compact JSON output for analyst workflows
+HARVESTR is built around a practical pipeline:
+
+`HAR -> normalized entries -> extracted intelligence -> scored tiers -> analyst-facing reports`
+
+The tool favors readable heuristics and operator-friendly output over opaque scoring jargon.
+
+## What HARVESTR Extracts
+
+- first-party API endpoints
+- frontend route and page hints
+- auth/session cookies and token material
+- OAuth and bootstrap identifiers
+- config/bootstrap response clues
+- account, tenant, project, persona, and customer field exposure
+- CORS observations
+- host and third-party service roles
+- script and chunk provenance hints
+- telemetry and vendor infrastructure context
 
 ## Quick Start
 
@@ -40,120 +47,175 @@ Requirements:
 - Python 3.11 or newer
 - no external dependencies
 
-Run HARVESTR against your own capture:
+Run a HAR file:
 
 ```bash
 python main.py --har path/to/capture.har
 ```
 
-Run the included demo fixture:
+Run the included demo:
 
 ```bash
-python main.py --har smoke_test.har
+python main.py --har _smoke_test.har
 ```
 
-The bundled `smoke_test.har` is a valid sample capture with:
+## CLI Flags
 
-- authenticated API traffic
-- GraphQL traffic
-- redirects
-- config/bootstrap-style responses
-- session and CSRF signals
+```bash
+python main.py --har capture.har
+python main.py --har capture.har --json
+python main.py --har capture.har --imp
+python main.py --har capture.har --imp-d
+python main.py --har capture.har --imp --imp-include-telemetry
+python main.py --har capture.har --imp --imp-include-captcha
+```
 
-It is included so people can run the tool immediately and understand the output shape before using real captures.
+Flags:
 
-## What HARVESTR Produces
+- `--json`
+  - also writes raw JSON exports
+- `--imp`
+  - writes a curated important-only summary layer under `important/`
+- `--imp-d`
+  - writes a single important-only dump file
+- `--imp-include-telemetry`
+  - includes telemetry-related items in the important layer
+- `--imp-include-captcha`
+  - includes captcha/security bootstrap items in the important layer
 
-HARVESTR writes three JSON files into a generated `output/` directory:
+## Output Layout
 
-### `core_attack_surface.json`
+HARVESTR writes a folder named after the HAR file:
 
-Primary findings for high-value analysis:
+- `capture.har` -> `capture_output/`
 
-- auth-oriented endpoints
-- GraphQL endpoints
-- API endpoints
-- authenticated page routes
-- high-value auth/session artifacts
-- discovery hints
+Default output:
 
-### `context_signals.json`
+```text
+capture_output/
+├── subdomains.txt
+├── endpoints.txt
+├── tokens.txt
+├── cookies.txt
+├── cors.txt
+├── cors_full.txt
+├── errors.txt
+├── third_party.txt
+├── discovery.txt
+└── important/          (only with --imp or --imp-d)
+```
 
-Secondary context for follow-up analysis:
+With `--json`, HARVESTR also writes:
 
-- Tier 2 endpoints
-- redirects
-- CORS findings
-- error responses
-- config-like routes
-- discovered paths, hosts, and interesting URLs
+```text
+capture_output/
+└── raw/
+    ├── core_attack_surface.json
+    ├── context_signals.json
+    └── evidence_index.json
+```
 
-### `evidence_index.json`
+## Report Types
 
-Support data for low-priority evidence review:
+### Full-detail reports
 
-- Tier 3 endpoints
-- HAR entry indexes for correlation
+- `subdomains.txt`
+  - first-party subdomains plus observed external hosts
+- `endpoints.txt`
+  - first-party API inventory plus frontend route shortlist
+- `tokens.txt`
+  - grouped auth tokens, JWTs, OAuth identifiers, and key material
+- `cookies.txt`
+  - cookie taxonomy with source and metadata
+- `cors.txt`
+  - compact CORS summary
+- `cors_full.txt`
+  - full raw CORS detail
+- `errors.txt`
+  - error responses plus bootstrap/session probe notes
+- `third_party.txt`
+  - third-party roles, telemetry, payments, docs/reference, and vendor context
+- `discovery.txt`
+  - routes, API-like paths, parameters, URLs, bundles, and provenance hints
 
-## How It Works
+### Important-only reports
 
-1. `main.py` validates the input HAR path.
-2. `parser.py` normalizes HAR entries into a stable internal format.
-3. `extractor.py` pulls out artifacts, endpoints, GraphQL operations, and broader context.
-4. `scorer.py` prioritizes endpoints into Tier 1, Tier 2, and Tier 3.
-5. `output.py` writes compact analyst-facing JSON reports.
+Written when `--imp` is used:
+
+- `00_important_findings.txt`
+- `01_high_value_tokens.txt`
+- `02_emails_and_accounts.txt`
+- `03_high_value_endpoints.txt`
+- `04_auth_and_session_clues.txt`
+- `05_high_value_response_data.txt`
+- `06_follow_up_pointers.txt`
+
+Written when `--imp-d` is used:
+
+- `important_dump.txt`
+
+The important layer is meant to be operator-first:
+
+- deduped
+- stricter than the full reports
+- focused on pentest-relevant material
+- linked back to the full report where more detail exists
+
+## Included Demo Fixture
+
+`_smoke_test.har` is a valid sample HAR included for local verification.
+
+It is useful for:
+
+- confirming the tool runs cleanly
+- understanding the output structure
+- checking parser/extractor changes before using a real capture
 
 ## Repository Layout
 
-- `main.py`: CLI entrypoint
-- `parser.py`: HAR parsing, header/body handling, cookie extraction
-- `extractor.py`: endpoint, auth, GraphQL, and discovery extraction
-- `scorer.py`: prioritization logic
-- `output.py`: report compaction and file writing
-- `smoke_test.har`: included demo capture for safe local testing
-- `REVIEW.md`: professional code review and risks
-- `TOOL_BREAKPOINTS.md`: architecture and debugging guide
-- `CONTRIBUTING.md`: contribution guide
-- `SECURITY.md`: security reporting guidance
-- `PUBLISHING.md`: GitHub publishing checklist
+- `main.py`
+  - CLI entrypoint and flag handling
+- `parser.py`
+  - HAR parsing and normalization
+- `extractor.py`
+  - intelligence extraction and heuristics
+- `scorer.py`
+  - tiering and prioritization
+- `output.py`
+  - text, JSON, and important-layer report writing
+- `self_check.py`
+  - lightweight regression/self-check flow
 
-## Professional Open-Source Files
+## Recommended Workflow
 
-This repository includes the baseline files people expect in a serious open-source tool:
-
-- `LICENSE`
-- `README.md`
-- `.gitignore`
-- `CONTRIBUTING.md`
-- `SECURITY.md`
+1. Export a HAR with the traffic state you care about.
+2. Run HARVESTR with `--imp` first.
+3. Review `important/` for the shortlist.
+4. Pivot into `tokens.txt`, `endpoints.txt`, `discovery.txt`, and `cookies.txt` for deeper follow-up.
+5. Use `cors_full.txt` and `raw/*.json` when you need the uncompressed view.
 
 ## Current Strengths
 
-- clear pipeline design
-- useful recon-focused heuristics
-- clean module boundaries
-- compact analyst-oriented outputs
-- practical GraphQL and auth extraction
+- strong first-party API extraction on real `/api_v2/...` traffic
+- better separation of core app surface vs telemetry noise
+- clearer host-role and vendor classification
+- improved token and cookie taxonomy
+- important-only summary layer for real operator workflows
 
-## Current Known Gaps
+## Known Limits
 
-- some cookie and session naming edge cases still need hardening
-- multi-cookie parsing can be improved further for tricky header formats
-- a formal automated test suite should be added in a future pass
+- behavior correlation across authenticated and unauthenticated instances is still heuristic
+- some discovery and third-party classification remains heuristic rather than definitive
+- very noisy captures can still produce long full-detail reports
 
-## Roadmap Ideas
+## Documentation
 
-- stronger parser regression coverage
-- markdown or HTML reporting mode
-- batch processing for multiple HAR files
-- optional confidence scoring or filtering
+- [TOOL_BREAKPOINTS.md](TOOL_BREAKPOINTS.md)
+- [REVIEW.md](REVIEW.md)
+- [CONTRIBUTING.md](CONTRIBUTING.md)
+- [SECURITY.md](SECURITY.md)
+- [PUBLISHING.md](PUBLISHING.md)
 
 ## License
 
 HARVESTR is released under the [MIT License](LICENSE).
-
-## Learn More
-
-- [REVIEW.md](REVIEW.md)
-- [TOOL_BREAKPOINTS.md](TOOL_BREAKPOINTS.md)
-- [PUBLISHING.md](PUBLISHING.md)

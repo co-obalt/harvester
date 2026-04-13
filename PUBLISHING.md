@@ -1,41 +1,41 @@
-# Publishing HARVESTR to GitHub
+# Publishing HARVESTR
 
-This project is already structured like a professional open-source tool. Use the checklist below whenever you want to publish or update it.
+This repository is already structured like a professional open-source CLI. Use this checklist when publishing or updating it on GitHub.
 
-## What Is Already Included
+## What Is Included
 
 - `README.md`
 - `LICENSE`
 - `CONTRIBUTING.md`
 - `SECURITY.md`
 - `.gitignore`
-- `smoke_test.har`
+- `_smoke_test.har`
+- operator-facing report writers
+- important-only output mode
+- raw JSON export mode
 
-## First Publish
+## Before You Push
 
-1. Create the GitHub repository.
-2. Copy the repository URL.
-3. Initialize git locally if needed:
+Run:
+
+```bash
+python self_check.py
+python main.py --har _smoke_test.har --json --imp
+```
+
+If you are validating a real capture locally, make sure you do not commit sensitive output folders.
+
+## Initial Publish
 
 ```bash
 git init -b main
 git remote add origin https://github.com/<your-user>/<your-repo>.git
-```
-
-4. Commit the project:
-
-```bash
 git add .
 git commit -m "Initial open-source release of HARVESTR"
-```
-
-5. Push it:
-
-```bash
 git push -u origin main
 ```
 
-## Updating the Repository Later
+## Ongoing Updates
 
 ```bash
 git add .
@@ -43,23 +43,40 @@ git commit -m "Describe the change"
 git push
 ```
 
-## Recommended GitHub Settings
+## Suggested GitHub Settings
 
-- Add a short repo description
-- Add topics such as `har`, `recon`, `security`, `graphql`, `pentest`
-- Enable Issues
-- Enable Discussions later if the project grows
-- Add a release tag when the tool stabilizes
+- add a short repo description
+- add topics such as `har`, `recon`, `security`, `pentest`, `appsec`, `traffic-analysis`
+- enable Issues
+- enable Security reporting
+- create releases when the CLI behavior changes materially
 
-## Suggested First Release
+## Suggested Repository Description
 
-- Tag: `v0.1.0`
-- Notes:
-  - initial public release
-  - HAR parsing and endpoint extraction
-  - GraphQL and auth artifact discovery
-  - tiered scoring and JSON reports
+HARVESTR turns browser HAR captures into pentest-focused recon intelligence, including first-party APIs, auth/session artifacts, config/bootstrap clues, host roles, and important-only operator summaries.
 
-## Suggested Repo Description
+## Suggested First Stable Release Notes
 
-HARVESTR turns raw HAR captures into prioritized security recon intelligence, including auth artifacts, GraphQL operations, endpoint tiers, and discovery hints.
+Tag:
+
+- `v0.2.0`
+
+Highlights:
+
+- analyst-friendly text reports by default
+- HAR-name-based output folders
+- compact and full CORS reports
+- important-only summary mode with `--imp`
+- single-file important dump mode with `--imp-d`
+- richer host, cookie, token, and response-data modeling
+
+## What Not To Publish
+
+Do not commit:
+
+- real customer HAR files
+- live session cookies
+- bearer tokens
+- sensitive output folders generated from real targets
+
+Use sanitized samples or `_smoke_test.har` for public demos.

@@ -266,6 +266,113 @@ def _extract_set_cookie_names(set_cookie_header: str) -> list[str]:
     return names
 
 
+def _extract_set_cookie_details(set_cookie_header: str) -> list[dict[str, object]]:
+    """Extract structured cookie metadata from Set-Cookie headers when available."""
+    if not isinstance(set_cookie_header, str) or not set_cookie_header.strip():
+        return []
+
+    details: list[dict[str, object]] = []
+    seen: set[tuple[str, str, str, bool, bool, str]] = set()
+
+    for cookie_line in set_cookie_header.splitlines():
+        candidate = cookie_line.strip()
+        if not candidate or "=" not in candidate:
+            continue
+
+        segments = [segment.strip() for segment in candidate.split(";") if segment.strip()]
+        if not segments or "=" not in segments[0]:
+            continue
+
+        name, value = segments[0].split("=", 1)
+        cookie_name = _stringify(name).strip()
+        cookie_value = _stringify(value).strip()
+        if not cookie_name:
+            continue
+
+        domain = ""
+        path = ""
+        samesite = ""
+        secure = False
+        httponly = False
+
+        for segment in segments[1:]:
+            lowered = segment.lower()
+            if lowered == "secure":
+                secure = True
+                continue
+            if lowered == "httponly":
+                httponly = True
+                continue
+            if "=" not in segment:
+                continue
+            attr_name, attr_value = segment.split("=", 1)
+            attr_name = attr_name.strip().lower()
+            attr_value = _stringify(attr_value).strip()
+            if attr_name == "domain":
+                domain = attr_value
+            elif attr_name == "path":
+                path = attr_value
+            elif attr_name == "samesite":
+                samesite = attr_value
+
+        detail_key = (cookie_name, domain, path, secure, httponly, samesite)
+        if detail_key in seen:
+            continue
+        seen.add(detail_key)
+        details.append(
+            {
+                "name": cookie_name,
+                "value": cookie_value,
+                "domain": domain,
+                "path": path,
+                "secure": secure,
+                "httponly": httponly,
+                "samesite": samesite,
+            }
+        )
+
+    return details
+
+
+def _extract_cookie_details(cookies: object) -> list[dict[str, object]]:
+    """Extract structured cookie metadata from HAR cookie arrays."""
+    if not isinstance(cookies, list):
+        return []
+
+    details: list[dict[str, object]] = []
+    seen: set[tuple[str, str, str, bool, bool, str]] = set()
+
+    for cookie in cookies:
+        if not isinstance(cookie, dict):
+            continue
+        name = _stringify(cookie.get("name", "")).strip()
+        if not name:
+            continue
+        value = _stringify(cookie.get("value", "")).strip()
+        domain = _stringify(cookie.get("domain", "")).strip()
+        path = _stringify(cookie.get("path", "")).strip()
+        samesite = _stringify(cookie.get("sameSite", "")).strip()
+        secure = bool(cookie.get("secure", False))
+        httponly = bool(cookie.get("httpOnly", False))
+        detail_key = (name, domain, path, secure, httponly, samesite)
+        if detail_key in seen:
+            continue
+        seen.add(detail_key)
+        details.append(
+            {
+                "name": name,
+                "value": value,
+                "domain": domain,
+                "path": path,
+                "secure": secure,
+                "httponly": httponly,
+                "samesite": samesite,
+            }
+        )
+
+    return details
+
+
 def _resolve_content_types(response: object, response_headers: dict[str, str]) -> tuple[str, str]:
     """Resolve effective content type and mime type."""
     mime_type = ""
@@ -280,6 +387,99 @@ def _resolve_content_types(response: object, response_headers: dict[str, str]) -
     content_type = resolved_mime_type
 
     return content_type, resolved_mime_type
+
+
+def _extract_first_initiator_url(node: object) -> str:
+    """Walk Chromium-style initiator metadata and return the first useful URL."""
+    if isinstance(node, dict):
+        direct_url = _stringify(node.get("url", "")).strip()
+        if direct_url.startswith(("http://", "https://")):
+            return direct_url
+
+        stack = node.get("stack")
+        if isinstance(stack, dict):
+            call_frames = stack.get("callFrames", [])
+            if isinstance(call_frames, list):
+                for frame in call_frames:
+                    if not isinstance(frame, dict):
+                        continue
+                    frame_url = _stringify(frame.get("url", "")).strip()
+                    if frame_url.startswith(("http://", "https://")):
+                        return frame_url
+            parent = stack.get("parent")
+            if parent:
+                nested = _extract_first_initiator_url(parent)
+                if nested:
+                    return nested
+
+        for key in ("initiator", "_initiator"):
+            nested = _extract_first_initiator_url(node.get(key))
+            if nested:
+                return nested
+
+    if isinstance(node, list):
+        for item in node:
+            nested = _extract_first_initiator_url(item)
+            if nested:
+                return nested
+
+    return ""
+
+
+def _extract_request_provenance(entry: object, request_headers: dict[str, str]) -> dict[str, str]:
+    """Extract lightweight initiator and chunk provenance from HAR entries."""
+    if not isinstance(entry, dict):
+        return {
+            "initiator_type": "",
+            "initiator_url": "",
+            "initiator_script_name": "",
+            "initiator_chunk_name": "",
+            "lazy_route_hint": "",
+        }
+
+    initiator = entry.get("_initiator")
+    if not isinstance(initiator, dict):
+        initiator = entry.get("initiator", {})
+    if not isinstance(initiator, dict):
+        initiator = {}
+
+    initiator_type = _stringify(initiator.get("type", "")).strip().lower()
+    initiator_url = _extract_first_initiator_url(initiator)
+    if not initiator_url:
+        initiator_url = _get_header_value(request_headers, "Referer").strip()
+    if not initiator_url:
+        initiator_url = _get_header_value(request_headers, "Referrer").strip()
+
+    parsed_initiator = urlparse(initiator_url) if initiator_url else urlparse("")
+    path = parsed_initiator.path or ""
+    script_name = path.rsplit("/", 1)[-1] if path else ""
+    chunk_name = ""
+    if script_name.endswith(".js"):
+        chunk_name = script_name
+
+    lazy_route_hint = ""
+    lowered_script_name = script_name.lower()
+    for marker in (".chunk.", "-chunk.", ".async.", ".lazy.", "lazy-", "route-"):
+        if marker in lowered_script_name:
+            base_name = script_name.rsplit(".", 1)[0]
+            for splitter in (".chunk", "-chunk", ".async", ".lazy"):
+                if splitter in base_name.lower():
+                    base_name = base_name[: base_name.lower().find(splitter)]
+                    break
+            for prefix in ("route-", "routes-", "lazy-", "page-"):
+                if base_name.lower().startswith(prefix):
+                    base_name = base_name[len(prefix):]
+                    break
+            lazy_route_hint = base_name.strip("-_.")
+            break
+
+    return {
+        "initiator_type": initiator_type,
+        "initiator_url": initiator_url,
+        "initiator_script_name": script_name,
+        "initiator_chunk_name": chunk_name,
+        "lazy_route_hint": lazy_route_hint,
+    }
 
 
 def parse_har_file(file_path: str | Path) -> list[dict[str, object]]:
@@ -326,6 +526,7 @@ def parse_har_file(file_path: str | Path) -> list[dict[str, object]]:
 
         request_headers = _extract_header_map(request.get("headers", []))
         response_headers = _extract_header_map(response.get("headers", []))
+        provenance = _extract_request_provenance(entry, request_headers)
 
         request_body_text, request_body_param_names, request_body_param_samples = _extract_request_body_details(request)
         response_body_text = _extract_response_body_text(response)
@@ -358,7 +559,11 @@ def parse_har_file(file_path: str | Path) -> list[dict[str, object]]:
                 "request_body_param_samples": request_body_param_samples,
                 "response_body_keys": _extract_json_key_paths(response_body_text),
                 "request_cookie_names": _extract_cookie_names(_get_header_value(request_headers, "Cookie")),
+                "request_cookie_details": _extract_cookie_details(request.get("cookies", [])),
                 "response_set_cookie_names": _extract_set_cookie_names(
+                    _get_header_value(response_headers, "Set-Cookie")
+                ),
+                "response_set_cookie_details": _extract_set_cookie_details(
                     _get_header_value(response_headers, "Set-Cookie")
                 ),
                 "request_body_size": len(request_body_text),
@@ -366,6 +571,11 @@ def parse_har_file(file_path: str | Path) -> list[dict[str, object]]:
                 "redirect_target": _get_header_value(response_headers, "Location"),
                 "content_type": content_type,
                 "mime_type": mime_type,
+                "initiator_type": provenance["initiator_type"],
+                "initiator_url": provenance["initiator_url"],
+                "initiator_script_name": provenance["initiator_script_name"],
+                "initiator_chunk_name": provenance["initiator_chunk_name"],
+                "lazy_route_hint": provenance["lazy_route_hint"],
             }
         )
 

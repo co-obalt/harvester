@@ -4,13 +4,15 @@ from __future__ import annotations
 
 
 TIER1_PATH_MARKERS = ("/admin", "/internal", "/debug", "/swagger", "/openapi", "/graphql")
-TIER1_CATEGORIES = {"admin", "internal", "role_permission", "auth"}
+TIER1_CATEGORIES = {"admin", "internal", "role_permission", "auth", "config_bootstrap"}
 TIER1_STATUS_CODES = {"401", "403"}
 TIER1_FLAGS = {"version:v1", "version:v2", "version:v3"}
 
 TIER2_STATUS_CODES = {"429", "500", "502", "503"}
 TIER2_CATEGORIES = {"storage", "search", "export", "user_data", "billing", "config_feature_flag"}
-TIER2_FLAGS = {"cors", "config_like"}
+TIER2_FLAGS = {"cors", "config_like", "high_value_config"}
+
+API_PATH_HINTS = ("/api/", "/api_v1/", "/api_v2/", "/api_v3/", "/graphql", "/trpc/", "/rpc/", "/v1/", "/v2/", "/v3/")
 
 
 def _normalize_status(status: object) -> str:
@@ -54,13 +56,23 @@ def _endpoint_statuses(endpoint: dict[str, object]) -> set[str]:
     return statuses
 
 
-def _response_indicator_lists(endpoint: dict[str, object]) -> tuple[list[str], list[str], list[str]]:
+def _response_indicator_lists(endpoint: dict[str, object]) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
     """Return response-side indicator lists."""
     indicators = _as_dict(endpoint.get("response_indicators", {}))
     role_hints = _as_string_list(indicators.get("role_hints", []))
     config_hints = _as_string_list(indicators.get("config_hints", []))
     object_id_hints = _as_string_list(indicators.get("object_id_hints", []))
-    return role_hints, config_hints, object_id_hints
+    high_value_config_hints = _as_string_list(indicators.get("high_value_config_hints", []))
+    bootstrap_hints = _as_string_list(indicators.get("bootstrap_hints", []))
+    return role_hints, config_hints, object_id_hints, high_value_config_hints, bootstrap_hints
+
+
+def _high_value_config_score(endpoint: dict[str, object]) -> int:
+    indicators = _as_dict(endpoint.get("response_indicators", {}))
+    raw = indicators.get("high_value_config_score", 0)
+    if isinstance(raw, int):
+        return raw
+    return int(raw) if str(raw).isdigit() else 0
 
 
 def _content_types(endpoint: dict[str, object]) -> set[str]:
@@ -93,6 +105,7 @@ def _build_context_lookup(context_signals: dict[str, object]) -> dict[str, set[t
         "cors": set(),
         "errors": set(),
         "config_like": set(),
+        "auth_bootstrap_probes": set(),
     }
 
     for key in lookup:
@@ -114,10 +127,23 @@ def _has_tier1_path_marker(path: str) -> bool:
     return any(marker in lowered_path for marker in TIER1_PATH_MARKERS)
 
 
+def _looks_like_api_path(path: str) -> bool:
+    """Keep scorer aligned with extractor/output for API-style routes."""
+    lowered_path = path.lower()
+    if any(marker in lowered_path for marker in API_PATH_HINTS):
+        return True
+    segments = [segment for segment in lowered_path.split("/") if segment]
+    if not segments:
+        return False
+    if segments[0].startswith("api_v"):
+        return True
+    return segments[0] in {"n", "m"} and len(segments) >= 2 and segments[1] in {"internal", "rpc", "auth"}
+
+
 def _is_page_data_route(endpoint: dict[str, object]) -> bool:
     """Detect authenticated page-data fetches that should not become Tier 1 by default."""
     path = str(endpoint.get("path", "")).lower()
-    if "/api/" in path or "/graphql" in path:
+    if _looks_like_api_path(path):
         return False
 
     content_types = _content_types(endpoint)
@@ -131,9 +157,11 @@ def _is_page_data_route(endpoint: dict[str, object]) -> bool:
 def _is_high_value_api_route(endpoint: dict[str, object]) -> bool:
     """Detect clearly high-value API-style routes."""
     path = str(endpoint.get("path", "")).lower()
+    if "high_value_config" in _endpoint_flags(endpoint):
+        return True
     if "/graphql" in path:
         return True
-    if "/api/auth/" in path:
+    if "/api/auth/" in path or "oauth" in path:
         return True
     if _has_tier1_path_marker(path):
         return True
@@ -155,7 +183,7 @@ def _has_strong_secondary_signal(endpoint: dict[str, object]) -> bool:
     """Check for an additional strong signal alongside authenticated behavior."""
     path = str(endpoint.get("path", ""))
     categories = _endpoint_categories(endpoint)
-    role_hints, config_hints, object_id_hints = _response_indicator_lists(endpoint)
+    role_hints, config_hints, object_id_hints, high_value_config_hints, bootstrap_hints = _response_indicator_lists(endpoint)
 
     if _is_high_value_api_route(endpoint):
         return True
@@ -166,7 +194,7 @@ def _has_strong_secondary_signal(endpoint: dict[str, object]) -> bool:
     if categories.intersection(TIER1_CATEGORIES):
         return True
 
-    if role_hints or config_hints or object_id_hints:
+    if role_hints or config_hints or object_id_hints or high_value_config_hints or bootstrap_hints:
         return True
 
     return False
@@ -182,12 +210,15 @@ def _matches_tier1(
     categories = _endpoint_categories(endpoint)
     statuses = _endpoint_statuses(endpoint)
     endpoint_key = _endpoint_key(endpoint)
-    role_hints, config_hints, object_id_hints = _response_indicator_lists(endpoint)
+    role_hints, config_hints, object_id_hints, high_value_config_hints, bootstrap_hints = _response_indicator_lists(endpoint)
 
     if _is_page_data_route(endpoint):
         return False
 
     if _is_high_value_api_route(endpoint):
+        return True
+
+    if _high_value_config_score(endpoint) >= 3:
         return True
 
     if _has_auth_path_signal(path) and _has_authenticated_behavior(endpoint):
@@ -206,7 +237,7 @@ def _matches_tier1(
         return True
 
     if _has_authenticated_behavior(endpoint) and (
-        role_hints or config_hints or object_id_hints
+        role_hints or config_hints or object_id_hints or high_value_config_hints or bootstrap_hints
     ) and (_has_tier1_path_marker(path) or categories.intersection(TIER1_CATEGORIES)):
         return True
 
@@ -227,7 +258,7 @@ def _matches_tier2(
     query_params = _as_string_list(endpoint.get("query_params", []))
     redirects_seen = _as_string_list(endpoint.get("redirects_seen", []))
     indicators = _as_dict(endpoint.get("response_indicators", {}))
-    role_hints, config_hints, _ = _response_indicator_lists(endpoint)
+    role_hints, config_hints, _, high_value_config_hints, bootstrap_hints = _response_indicator_lists(endpoint)
     endpoint_key = _endpoint_key(endpoint)
     content_types = _content_types(endpoint)
 
@@ -249,6 +280,9 @@ def _matches_tier2(
     if endpoint_key in context_lookup.get("config_like", set()):
         return True
 
+    if endpoint_key in context_lookup.get("auth_bootstrap_probes", set()):
+        return True
+
     if endpoint_key in context_lookup.get("errors", set()) and statuses.intersection(TIER2_STATUS_CODES):
         return True
 
@@ -262,6 +296,9 @@ def _matches_tier2(
         return True
 
     if role_hints or config_hints:
+        return True
+
+    if high_value_config_hints or bootstrap_hints or _high_value_config_score(endpoint) >= 2:
         return True
 
     if _is_page_data_route(endpoint):

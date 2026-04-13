@@ -1,22 +1,19 @@
 # HARVESTR Breakpoints
 
-## Purpose
-
-This document explains the main processing stages inside HARVESTR, what each stage is responsible for, and where to pause when debugging or extending the tool.
+This document maps the main execution stages inside HARVESTR and the best places to inspect when debugging extraction quality on a real HAR.
 
 ## End-to-End Flow
 
-1. CLI receives a `.har` file
-2. input path is validated
-3. HAR entries are normalized
-4. auth and recon artifacts are extracted
-5. endpoints are aggregated and enriched
-6. GraphQL operations are isolated
-7. context signals are mined
-8. endpoints are scored into tiers
-9. compact JSON reports are written
+1. CLI validates the HAR path and flags
+2. HAR entries are normalized
+3. auth/session artifacts are extracted
+4. endpoints are aggregated and enriched
+5. GraphQL operations are extracted
+6. context signals are mined
+7. scoring assigns Tier 1 / Tier 2 / Tier 3
+8. text reports, important reports, and optional JSON files are written
 
-## Breakpoint 1: CLI Entry
+## Breakpoint 1: CLI and Output Pathing
 
 - File: `main.py`
 - Functions:
@@ -24,184 +21,238 @@ This document explains the main processing stages inside HARVESTR, what each sta
   - `validate_har_path()`
   - `main()`
 
-Use this breakpoint when:
+What to inspect:
 
-- the tool does not start
-- argument parsing is wrong
-- the HAR path is not being accepted
+- `--json`
+- `--imp`
+- `--imp-d`
+- `--imp-include-telemetry`
+- `--imp-include-captcha`
+- HAR-based output folder naming
+
+Current output convention:
+
+- `capture.har` -> `capture_output/`
 
 ## Breakpoint 2: HAR Parsing
 
 - File: `parser.py`
 - Function: `parse_har_file()`
 
-This stage:
-
-- loads the HAR JSON
-- iterates over `log.entries`
-- extracts headers, query parameters, request bodies, response bodies, cookies, redirects, and content types
-
-Useful sub-breakpoints:
+Useful helpers:
 
 - `_extract_header_map()`
 - `_extract_request_body_details()`
 - `_extract_response_body_text()`
 - `_extract_cookie_names()`
 - `_extract_set_cookie_names()`
+- `_extract_cookie_details()`
+- `_extract_request_provenance()`
 
-Use this breakpoint when:
+Inspect here when:
 
-- bodies are missing
+- query params are missing
 - cookies are incomplete
-- query params are not showing up
-- malformed HAR structures behave unexpectedly
+- body text is absent
+- initiator/chunk provenance is lost
 
-## Breakpoint 3: Auth Artifact Extraction
+## Breakpoint 3: Auth and Parameter Extraction
 
 - File: `extractor.py`
 - Function: `extract_auth_artifacts()`
 
-This stage gathers:
+Key behaviors:
 
-- auth headers
-- bearer tokens
-- JWTs
-- cookies
-- CSRF-related values
-- session identifiers
-- generic secret-like values
+- token/JWT extraction
+- cookie inventory and cookie metadata collection
+- query/body parameter extraction
+- token taxonomy assignment
+- source attribution (`header`, `cookie`, `query`, `body`)
 
-Use this breakpoint when:
+Inspect here when:
 
-- tokens are not detected
-- auth looks under-reported
-- masking logic needs review
+- tokens are masked or missing
+- source attribution is incomplete
+- low-value params are being promoted
+- session artifacts are under-reported
 
 ## Breakpoint 4: Endpoint Aggregation
 
 - File: `extractor.py`
 - Function: `extract_endpoints()`
 
-This stage groups repeated traffic into stable endpoint records keyed by:
+What gets merged here:
 
-- HTTP method
+- method
 - host
 - path
-
-It also enriches each endpoint with:
-
-- statuses
-- content types
-- params
-- cookies
-- flags
-- categories
+- statuses seen
+- auth observation state
+- cookie usage
+- categories and flags
 - response indicators
-- auth behavior
+- provenance hints
 
-Use this breakpoint when:
+Inspect here when:
 
-- endpoints are duplicated
-- endpoints are merged incorrectly
-- authentication state is misclassified
-- category labels look wrong
+- repeated requests are not merging well
+- status history looks flattened
+- `/api_v2/...` routes are missing
+- auth/session behavior looks wrong
 
-## Breakpoint 5: GraphQL Extraction
-
-- File: `extractor.py`
-- Function: `extract_graphql()`
-
-This stage extracts:
-
-- GraphQL operation names
-- operation types
-- field hints
-- introspection indicators
-
-Use this breakpoint when:
-
-- GraphQL traffic is missed
-- operation naming is wrong
-- field hints are incomplete
-
-## Breakpoint 6: Context Mining
+## Breakpoint 5: Context Mining
 
 - File: `extractor.py`
 - Function: `extract_context_signals()`
 
-This stage mines:
+This stage builds:
 
-- redirects
-- CORS findings
+- CORS observations
 - errors
-- storage links
-- third-party hosts
-- config-like routes
-- route hints
-- discovered API-like paths
-- discovered subdomains
+- auth bootstrap probes
+- telemetry endpoints
+- host roles
+- third-party and reference hosts
+- frontend routes
+- hash routes
+- API-like paths
+- provenance hints
 
-Use this breakpoint when:
+Inspect here when:
 
-- discovery hints are too noisy
-- useful URLs are missing
-- third-party host detection looks wrong
+- routes and APIs are mixed
+- telemetry is polluting first-party intelligence
+- host roles are flat or wrong
+- bootstrap/session probes are lost
 
-## Breakpoint 7: Scoring
+## Breakpoint 6: Scoring
 
 - File: `scorer.py`
 - Function: `score_and_tier()`
 
-This stage sorts endpoints into:
+This stage determines:
 
-- Tier 1: highest priority
-- Tier 2: useful follow-up
-- Tier 3: low-priority evidence
+- Tier 1
+- Tier 2
+- Tier 3
 
-Useful scoring sub-breakpoints:
+Inspect here when:
 
-- `_matches_tier1()`
-- `_matches_tier2()`
+- high-value config endpoints are under-ranked
+- auth-related endpoints fall too low
+- generic list/count/update traffic is over-promoted
 
-Use this breakpoint when:
-
-- important routes are not promoted
-- low-value routes are over-promoted
-- auth-sensitive endpoints land in the wrong tier
-
-## Breakpoint 8: Output Writing
+## Breakpoint 7: Full Report Writing
 
 - File: `output.py`
-- Function: `write_output()`
+- Functions:
+  - `_write_text_outputs()`
+  - `_render_endpoints_txt()`
+  - `_render_tokens_txt()`
+  - `_render_cookies_txt()`
+  - `_render_cors_txt()`
+  - `_render_cors_full_txt()`
+  - `_render_errors_txt()`
+  - `_render_third_party_txt()`
+  - `_render_discovery_txt()`
 
-This stage compacts internal structures into three analyst-facing reports:
+Outputs:
 
-1. `core_attack_surface.json`
-2. `context_signals.json`
-3. `evidence_index.json`
+- `subdomains.txt`
+- `endpoints.txt`
+- `tokens.txt`
+- `cookies.txt`
+- `cors.txt`
+- `cors_full.txt`
+- `errors.txt`
+- `third_party.txt`
+- `discovery.txt`
 
-Use this breakpoint when:
+Inspect here when:
 
-- fields disappear in final output
-- auth buckets look incomplete
-- summary counts do not match expectations
+- wording is misleading
+- categories are mixed
+- compact reports feel noisy
+- full and compact outputs disagree
 
-## Best Debugging Entry Points
+## Breakpoint 8: Important Layer Writing
 
-- `main.py:main()`
-- `parser.py:parse_har_file()`
-- `extractor.py:extract_auth_artifacts()`
-- `extractor.py:extract_endpoints()`
-- `extractor.py:extract_graphql()`
-- `extractor.py:extract_context_signals()`
-- `scorer.py:score_and_tier()`
-- `output.py:write_output()`
+- File: `output.py`
+- Functions:
+  - `_write_important_outputs()`
+  - `_render_important_findings()`
+  - `_render_important_tokens()`
+  - `_render_important_emails()`
+  - `_render_important_endpoints()`
+  - `_render_important_auth_clues()`
+  - `_render_important_response_data()`
+  - `_render_follow_up_pointers()`
 
-## Bottom Line
+Outputs with `--imp`:
 
-If you are debugging HARVESTR in a real-world capture, the highest-value checkpoints are usually:
+- `00_important_findings.txt`
+- `01_high_value_tokens.txt`
+- `02_emails_and_accounts.txt`
+- `03_high_value_endpoints.txt`
+- `04_auth_and_session_clues.txt`
+- `05_high_value_response_data.txt`
+- `06_follow_up_pointers.txt`
 
-- cookie parsing
-- auth detection
-- endpoint aggregation
-- score-to-report consistency
+Output with `--imp-d`:
+
+- `important_dump.txt`
+
+Inspect here when:
+
+- important summaries are too noisy
+- duplicates leak into the shortlist
+- low-value telemetry/captcha items appear without opt-in flags
+- the important layer stops being a true operator shortlist
+
+## Breakpoint 9: JSON Export
+
+- File: `output.py`
+- Function: `_write_json_outputs()`
+
+Outputs with `--json`:
+
+- `raw/core_attack_surface.json`
+- `raw/context_signals.json`
+- `raw/evidence_index.json`
+
+Inspect here when:
+
+- raw and text outputs diverge
+- a field exists in extraction but disappears in JSON
+
+## Best Debugging Order On A Real HAR
+
+When tuning against a real capture like `capture.har`, the most productive sequence is:
+
+1. `parser.py:parse_har_file()`
+2. `extractor.py:extract_auth_artifacts()`
+3. `extractor.py:extract_endpoints()`
+4. `extractor.py:extract_context_signals()`
+5. `scorer.py:score_and_tier()`
+6. `output.py:_render_endpoints_txt()`
+7. `output.py:_render_important_*()`
+
+## Validation
+
+Recommended validation loop:
+
+```bash
+python main.py --har capture.har --json --imp
+python main.py --har capture.har --imp-d
+python self_check.py
+```
+
+The main quality target is not just “parses successfully”.
+
+The real target is:
+
+- useful first-party API visibility
+- meaningful auth/session modeling
+- less telemetry noise
+- strong config/bootstrap surfacing
+- readable operator-focused output
