@@ -6,13 +6,60 @@ import base64
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
 
+from capture_view import build_capture_view
 from cookie_audit import audit_session_cookies
 from extractor import extract_auth_artifacts, extract_context_signals, extract_endpoints, extract_graphql
 from output import write_output
 from parser import parse_har_document, parse_har_file
 from scorer import score_and_tier
 from security_review import build_security_review
+
+
+def _check_flow_metadata() -> None:
+    origin = "https://app.example.test"
+    first = 'query Profile { profile(filter: "private-marker") { ...Fields } } fragment Fields on User { name }'
+    second = first.replace("private-marker", "other-value")
+    document = f"{first}\n query Invoices {{ invoices {{ number }} }}"
+    persisted_hash = "a" * 64
+
+    def entry(path, payload=None, response=None):
+        request = {"url": origin + path, "method": "GET"}
+        if payload is not None:
+            request.update(method="POST", postData={"mimeType": "application/json", "text": json.dumps(payload)})
+        content = {} if response is None else {"text": json.dumps(response), "mimeType": "application/json"}
+        return {"request": request, "response": {"status": 200, "content": content}}
+
+    batch = [{"query": document, "operationName": "Profile"}, {"query": document, "operationName": "Invoices"}]
+    archive = {"log": {"entries": [
+        entry("/graphql?" + urlencode({"operationName": "Profile", "query": document}), response={"data": {"profile": {"name": "private-marker"}}}),
+        entry("/graphql", {"query": second}),
+        entry("/graphql", batch, [{"data": {"profile": {"name": "A"}}}, {"data": {"invoices": [{"number": 1}]}}]),
+        entry("/graphql", batch, {"errors": []}),
+        entry("/graphql", {"extensions": {"persistedQuery": {"sha256Hash": persisted_hash}}}),
+        entry("/graphql", {"query": document}),
+        entry("/search", {"query": "regular search terms"}),
+        entry("/graphql", {"query": first.replace("{ name }", "{ name locale }")}),
+        entry("/graphql", {"query": "query profile { profile { name } }"}),
+    ]}}
+    model = build_capture_view(archive, [])
+    flows = [request["flow"] for request in model["requests"]]
+    operations = [flow["operations"] for flow in flows]
+    assert operations[0][0]["key"] == "name:Profile"
+    assert operations[0][0]["shape"] == operations[1][0]["shape"] == operations[2][0]["shape"]
+    assert operations[0][0]["shape"] != operations[7][0]["shape"]
+    assert operations[8][0]["key"] == "name:profile"
+    assert [op["label"] for op in operations[2]] == ["Profile", "Invoices"]
+    assert "data.profile.name" in operations[2][0]["response_fields"]
+    assert any("invoices" in name for name in operations[2][1]["response_fields"])
+    assert not any("invoices" in name for name in operations[2][0]["response_fields"])
+    assert all(op["response_fields"] is None for op in operations[3])
+    assert operations[4][0]["key"].startswith("persisted:")
+    assert operations[5][0]["key"] is None and operations[6] == []
+    assert "private-marker" not in json.dumps(flows) and persisted_hash not in json.dumps(flows)
+    reports = next(report["items"] for report in model["reports"] if report["id"] == "graphql")
+    assert next(report["refs"] for report in reports if report["title"] == "Invoices") == [2, 3]
 
 
 def _check_cookie_audit(scored_data: dict[str, object]) -> None:
@@ -242,6 +289,7 @@ def main() -> int:
     _check_cookie_audit(scored_data)
     _check_extension_initiator()
     _check_security_review(scored_data)
+    _check_flow_metadata()
 
     assert summary["total_endpoints"] > 0
     assert Path(summary["subdomains"]).exists()

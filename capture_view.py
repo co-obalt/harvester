@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlsplit
 from analysis import analyze_entries
 from cookie_audit import audit_session_cookies
 from evidence import CONTROL, display_path as _path
+from flow_metadata import flow_metadata
 from parser import EXTENSION_SCHEMES, NETWORK_SCHEMES, parse_har_document
 from security_review import build_security_review
 
@@ -89,11 +90,11 @@ def _service(host: str, path: str) -> dict | None:
     return None
 
 
-def _resource_kind(entry: dict, graph_entries: set[int]) -> str:
+def _resource_kind(entry: dict, graphql: bool) -> str:
     mime = (entry["mime_type"] or entry["content_type"]).lower().split(";", 1)[0]
     kind = entry["resource_type"].lower()
     path = entry["path"].lower()
-    if entry["entry_index"] in graph_entries:
+    if graphql:
         return "GraphQL"
     if kind == "document" or mime in {"text/html", "application/xhtml+xml"} and kind not in {"fetch", "xhr"}:
         return "Documents"
@@ -117,9 +118,8 @@ def _page_sources(document: dict) -> dict[str, str]:
     }
 
 
-def _request_model(entries: list[dict], context: dict, gql: list, security: dict, pages: dict) -> list[dict]:
+def _request_model(entries: list[dict], context: dict, security: dict, pages: dict) -> list[dict]:
     roles = {item["host"]: item["role"] for item in context["host_roles"]}
-    graph_entries = {index for item in gql for index in item["entry_indexes"]}
     audit_entries = {item["entry_index"] for item in security["findings"]}
     major_entries = {item["entry_index"] for item in security["findings"] if item["priority"] == "major"}
     requests = []
@@ -152,6 +152,7 @@ def _request_model(entries: list[dict], context: dict, gql: list, security: dict
         else:
             source = {"id": "unattributed", "label": "No initiator recorded", "detail": "Request observed", "kind": "Unattributed"}
         status = _text(entry["status"], 3)
+        flow = flow_metadata(entry)
         requests.append({
             "index": index,
             "method": _text(entry["method"], 16).upper() or "—",
@@ -165,7 +166,8 @@ def _request_model(entries: list[dict], context: dict, gql: list, security: dict
             "server_ip": _ip(entry["server_ip"]) if origin_kind in ("network", "ip") else "",
             "resource_type": _text(entry["resource_type"], 50),
             "service": service,
-            "kind": _resource_kind(entry, graph_entries),
+            "kind": _resource_kind(entry, bool(flow["operations"])),
+            "flow": flow,
             "status": status,
             "source": source,
             "mime": _text(entry["mime_type"] or entry["content_type"]).split(";", 1)[0],
@@ -272,9 +274,18 @@ def _reports(scored: dict, requests: list[dict], entries: list[dict], security: 
                 allow_origin=item["allow_origin"] if item["allow_origin"] in ("*", "null") else _address(item["allow_origin"])[0],
                 credentials=item["allow_credentials"] if item["allow_credentials"] in ("true", "false") else "")
             for item in context["cors"]]
-    graphql = [row(item["operation_name"] or "Unnamed operation", item["type"] or "GraphQL", refs(item),
-                   host=item["host"], path=_path(item["path"]), field_names=names(item["field_hints"]),
-                   introspection="Observed" if item["introspection_detected"] else "") for item in scored["graphql_ops"]]
+    graphql_operations = {}
+    for request in requests:
+        for operation in request["flow"]["operations"]:
+            key = (request["origin"], request["method"], request["path"], operation["key"])
+            group = graphql_operations.setdefault(key, {"operation": operation, "indexes": set(), "fields": set(), "introspection": False})
+            group["indexes"].add(request["index"])
+            group["fields"].update(operation["response_fields"] or ())
+            group["introspection"] |= operation["introspection"]
+    graphql = [row(group["operation"]["label"], f"{method} {path}", sorted(group["indexes"]), origin=origin,
+                   operation_type=group["operation"]["operation_type"], response_fields=names(sorted(group["fields"])),
+                   introspection="Observed" if group["introspection"] else "")
+               for (origin, method, path, _), group in graphql_operations.items()]
     responses = [row(request_label(item), f"HTTP {item['status']}", refs(item),
                      host=item["host"], response_fields=names(item["response_body_keys"]),
                      stack_trace_hint="Observed" if item["stack_trace_hint"] else "") for item in context["errors"]]
@@ -329,7 +340,7 @@ def build_capture_view(document: object, session_names: list[str]) -> dict:
     scored = analyze_entries(entries)
     audit = audit_session_cookies(entries, session_names)
     security = build_security_review(entries, audit, session_names)
-    requests = _request_model(entries, scored["context_signals"], scored["graphql_ops"], security, _page_sources(document))
+    requests = _request_model(entries, scored["context_signals"], security, _page_sources(document))
     return {
         "requests": requests,
         "reports": _reports(scored, requests, entries, security),
