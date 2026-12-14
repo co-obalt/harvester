@@ -4,9 +4,17 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+
+COOKIE_NAME_PATTERN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+FOLDED_SET_COOKIE_PATTERN = re.compile(rf",\s*{COOKIE_NAME_PATTERN.pattern}\s*=")
+EXTENSION_SCHEMES = {"chrome-extension", "moz-extension", "safari-web-extension", "ms-browser-extension"}
+NETWORK_SCHEMES = {"http", "https", "ws", "wss"}
+INITIATOR_PREFIXES = tuple(scheme + "://" for scheme in NETWORK_SCHEMES | EXTENSION_SCHEMES)
 
 
 def _stringify(value: object) -> str:
@@ -272,7 +280,7 @@ def _extract_set_cookie_details(set_cookie_header: str) -> list[dict[str, object
         return []
 
     details: list[dict[str, object]] = []
-    seen: set[tuple[str, str, str, bool, bool, str]] = set()
+    seen: set[tuple[object, ...]] = set()
 
     for cookie_line in set_cookie_header.splitlines():
         candidate = cookie_line.strip()
@@ -292,30 +300,34 @@ def _extract_set_cookie_details(set_cookie_header: str) -> list[dict[str, object
         domain = ""
         path = ""
         samesite = ""
+        max_age = ""
+        expires = ""
+        folded = bool(FOLDED_SET_COOKIE_PATTERN.search(candidate))
         secure = False
         httponly = False
 
         for segment in segments[1:]:
-            lowered = segment.lower()
-            if lowered == "secure":
-                secure = True
-                continue
-            if lowered == "httponly":
-                httponly = True
-                continue
-            if "=" not in segment:
-                continue
-            attr_name, attr_value = segment.split("=", 1)
+            attr_name, _, attr_value = segment.partition("=")
             attr_name = attr_name.strip().lower()
-            attr_value = _stringify(attr_value).strip()
-            if attr_name == "domain":
+            attr_value = attr_value.strip()
+            if attr_name == "secure":
+                secure = True
+            elif attr_name == "httponly":
+                httponly = True
+            elif attr_name == "domain":
                 domain = attr_value
             elif attr_name == "path":
                 path = attr_value
             elif attr_name == "samesite":
                 samesite = attr_value
+            elif attr_name == "max-age":
+                max_age = attr_value
+            elif attr_name == "expires":
+                expires = attr_value
 
-        detail_key = (cookie_name, domain, path, secure, httponly, samesite)
+        detail_key = (
+            cookie_name, domain, path, secure, httponly, samesite, bool(cookie_value), max_age, expires, folded
+        )
         if detail_key in seen:
             continue
         seen.add(detail_key)
@@ -328,6 +340,9 @@ def _extract_set_cookie_details(set_cookie_header: str) -> list[dict[str, object
                 "secure": secure,
                 "httponly": httponly,
                 "samesite": samesite,
+                "max_age": max_age,
+                "expires": expires,
+                "folded": folded,
             }
         )
 
@@ -393,10 +408,10 @@ def _extract_first_initiator_url(node: object) -> str:
     """Walk Chromium-style initiator metadata and return the first useful URL."""
     if isinstance(node, dict):
         direct_url = _stringify(node.get("url", "")).strip()
-        if direct_url.startswith(("http://", "https://")):
+        if direct_url.lower().startswith(INITIATOR_PREFIXES):
             return direct_url
 
-        stack = node.get("stack")
+        stack = node.get("stack", node)
         if isinstance(stack, dict):
             call_frames = stack.get("callFrames", [])
             if isinstance(call_frames, list):
@@ -404,7 +419,7 @@ def _extract_first_initiator_url(node: object) -> str:
                     if not isinstance(frame, dict):
                         continue
                     frame_url = _stringify(frame.get("url", "")).strip()
-                    if frame_url.startswith(("http://", "https://")):
+                    if frame_url.lower().startswith(INITIATOR_PREFIXES):
                         return frame_url
             parent = stack.get("parent")
             if parent:
@@ -445,6 +460,7 @@ def _extract_request_provenance(entry: object, request_headers: dict[str, str]) 
 
     initiator_type = _stringify(initiator.get("type", "")).strip().lower()
     initiator_url = _extract_first_initiator_url(initiator)
+    initiator_source = "initiator" if initiator_url else "referrer"
     if not initiator_url:
         initiator_url = _get_header_value(request_headers, "Referer").strip()
     if not initiator_url:
@@ -475,6 +491,7 @@ def _extract_request_provenance(entry: object, request_headers: dict[str, str]) 
 
     return {
         "initiator_type": initiator_type,
+        "initiator_source": initiator_source if initiator_url else "",
         "initiator_url": initiator_url,
         "initiator_script_name": script_name,
         "initiator_chunk_name": chunk_name,
@@ -487,8 +504,11 @@ def parse_har_file(file_path: str | Path) -> list[dict[str, object]]:
     path = Path(file_path)
 
     with path.open("r", encoding="utf-8") as har_file:
-        data = json.load(har_file)
+        return parse_har_document(json.load(har_file))
 
+
+def parse_har_document(data: dict[str, object]) -> list[dict[str, object]]:
+    """Normalize a HAR document already loaded into memory."""
     log = data.get("log", {})
     if not isinstance(log, dict):
         return []
@@ -526,6 +546,9 @@ def parse_har_file(file_path: str | Path) -> list[dict[str, object]]:
 
         request_headers = _extract_header_map(request.get("headers", []))
         response_headers = _extract_header_map(response.get("headers", []))
+        set_cookie_header = "\n".join(
+            value for name, value in response_headers.items() if name.lower() == "set-cookie"
+        )
         provenance = _extract_request_provenance(entry, request_headers)
 
         request_body_text, request_body_param_names, request_body_param_samples = _extract_request_body_details(request)
@@ -540,6 +563,9 @@ def parse_har_file(file_path: str | Path) -> list[dict[str, object]]:
         cleaned_entries.append(
             {
                 "entry_index": entry_index,
+                "page_ref": _stringify(entry.get("pageref", "")),
+                "resource_type": _stringify(entry.get("_resourceType", "")),
+                "server_ip": _stringify(entry.get("serverIPAddress") or entry.get("_serverIPAddress")),
                 "started_at": _stringify(entry.get("startedDateTime", "")),
                 "method": _stringify(request.get("method", "")),
                 "url": url,
@@ -560,18 +586,15 @@ def parse_har_file(file_path: str | Path) -> list[dict[str, object]]:
                 "response_body_keys": _extract_json_key_paths(response_body_text),
                 "request_cookie_names": _extract_cookie_names(_get_header_value(request_headers, "Cookie")),
                 "request_cookie_details": _extract_cookie_details(request.get("cookies", [])),
-                "response_set_cookie_names": _extract_set_cookie_names(
-                    _get_header_value(response_headers, "Set-Cookie")
-                ),
-                "response_set_cookie_details": _extract_set_cookie_details(
-                    _get_header_value(response_headers, "Set-Cookie")
-                ),
+                "response_set_cookie_names": _extract_set_cookie_names(set_cookie_header),
+                "response_set_cookie_details": _extract_set_cookie_details(set_cookie_header),
                 "request_body_size": len(request_body_text),
                 "response_body_size": len(response_body_text),
                 "redirect_target": _get_header_value(response_headers, "Location"),
                 "content_type": content_type,
                 "mime_type": mime_type,
                 "initiator_type": provenance["initiator_type"],
+                "initiator_source": provenance["initiator_source"],
                 "initiator_url": provenance["initiator_url"],
                 "initiator_script_name": provenance["initiator_script_name"],
                 "initiator_chunk_name": provenance["initiator_chunk_name"],

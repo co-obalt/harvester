@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c1318">
+  <title>HARVESTR · Traffic map</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="HARVESTR home"><span class="brand-mark" aria-hidden="true">H</span> HARVESTR</a>
+    <p id="capture-name" class="capture-name"></p>
+    <div class="top-actions">
+      <button id="reports" class="button">Reports</button>
+      <button id="demo" class="button">Load demo</button>
+      <button id="open" class="button primary">Open HAR <span aria-hidden="true">↗</span></button>
+      <input id="har-file" type="file" accept=".har,application/json" multiple hidden>
+    </div>
+  </header>
+  <main class="workspace" id="workspace">
+    <div class="toolbar">
+      <div class="view-heading"><h1 id="view-title">Traffic map</h1><p id="view-subtitle"></p></div>
+      <div class="filters">
+        <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="Search capture" placeholder="Find a host, route, or method"></label>
+        <label class="filter"><span class="sr-only">Resource type</span><select id="kind"><option value="">All traffic</option></select></label>
+        <label class="filter"><span class="sr-only">Map detail</span><select id="map-detail"><option value="requests">Request detail</option><option value="overview">Grouped overview</option></select></label>
+        <label id="capture-filter" class="filter" hidden><span class="sr-only">Capture scope</span><select id="capture-scope"></select></label>
+        <label class="filter"><span class="sr-only">Map lens</span><select id="lens">
+          <option value="all">All connections</option><option value="crossOrigin">Cross-origin traffic</option>
+          <option value="missingSource">No initiator / referrer</option><option value="findings">Linked to findings</option>
+          <option value="major">Major findings only</option>
+          <option value="extension">Extension activity</option>
+          <option id="single-capture-lens" value="unique" disabled>Seen in one capture</option>
+        </select></label>
+        <label class="check"><input id="include-analysis" type="checkbox"> Report links</label>
+      </div>
+    </div>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <div class="workspace-body">
+      <section class="map" aria-labelledby="view-title">
+        <div id="viewport" class="viewport" tabindex="0" aria-label="Traffic map. Drag the canvas to pan, or use the arrow keys. Scroll or use plus and minus to zoom."></div>
+        <div class="map-top">
+          <dl id="metrics" class="metrics"></dl>
+          <div id="legend" class="legend" aria-label="Node types">
+            <span data-tone="page"><i></i> Pages</span>
+            <span data-tone="host"><i></i> Hosts</span>
+            <span data-tone="api"><i></i> APIs</span>
+            <span data-tone="script"><i></i> Scripts</span>
+            <span data-tone="external"><i></i> External services</span>
+            <span data-tone="ip"><i></i> IPs</span>
+            <span data-tone="extension"><i></i> Extensions</span>
+            <span data-tone="audit"><i></i> Findings</span>
+          </div>
+        </div>
+        <div class="map-bottom">
+          <p class="map-help">Drag to pan <span>·</span> Scroll to zoom</p>
+          <div class="edge-legend" aria-label="Edge types"><span>Solid · Recorded</span><span>Dashed · Reference</span></div>
+          <div class="graph-tools">
+            <button id="zoom-out" class="button icon" aria-label="Zoom out">−</button>
+            <output id="zoom-level" aria-label="Zoom level">100%</output>
+            <button id="zoom-in" class="button icon" aria-label="Zoom in">+</button>
+            <button id="fit" class="button" title="Fit map to view">Fit</button>
+            <button id="fullscreen" class="button icon" aria-label="Toggle full screen" title="Toggle full screen">⛶</button>
+          </div>
+        </div>
+        <canvas id="minimap" class="minimap" width="180" height="105" aria-label="Map overview" title="Click to jump to an area" hidden></canvas>
+      </section>
+      <aside id="inspector" class="inspector" aria-labelledby="inspector-title" hidden>
+        <div class="inspector-head"><h2 id="inspector-title">Inspector</h2><div class="inspector-actions">
+          <button id="pin-inspector" class="button icon" aria-label="Pin inspector" title="Pin inspector" aria-pressed="false">⌖</button>
+          <button id="close-inspector" class="button icon" aria-label="Close inspector">×</button>
+        </div></div>
+        <div id="evidence"></div>
+      </aside>
+    </div>
+  </main>
+  <div id="copy-status" class="sr-only" role="status" aria-live="polite"></div>
+</body>
+</html>

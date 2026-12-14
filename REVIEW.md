@@ -1,63 +1,32 @@
-# HARVESTR Review
+# HARVESTR Validation and Roadmap
 
-## Current Assessment
+## Public browser validation
 
-HARVESTR is now a credible operator-focused HAR recon utility with a practical separation between:
+A fresh Chrome HAR recorded the MDN home page and Set-Cookie documentation. The raw capture stays local. All 149 request entries were accounted for, and each normalized entry matched its source method, status, HTTP origin, and path after the tool's display normalization. HARVESTR classified 2 documents, 57 scripts, 83 assets, 2 API or data requests, and 5 other requests. It showed 145 requests to MDN and 4 to Mozilla's telemetry intake origin, which is now recognized by the local catalog. [Mozilla HTTP edge specification](https://mozilla.github.io/data-docs/concepts/pipeline/http_edge_spec.html)
 
-- full-detail reports
-- compact summaries
-- important-only pentest/recon outputs
-- optional raw JSON exports
+The capture contained 147 referrer-based references and 2 HAR page group references. The map can explain those links as recorded context. The capture contained zero major findings and zero review findings, with no usable Set-Cookie header evidence. That result applies to the recorded public browsing flow. [MDN home](https://developer.mozilla.org/en-US/) · [Set-Cookie documentation](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)
 
-The project has moved beyond simple parsing and now models:
+The same public capture is also useful for verifying an empty evidence export with capture coverage intact. Use controlled captures with repeated observations to verify grouping, severity, stable request references, and redacted output.
 
-- first-party vs external traffic
-- auth/session material
-- config/bootstrap response clues
-- route and provenance hints
-- vendor roles and telemetry separation
+## What will save the most review time
 
-## Major Strengths
+| Priority | Improvement | Manual work it replaces |
+| --- | --- | --- |
+| Shipped | Group repeated findings and keep each original HAR entry | Reading many copies of the same finding across browser retries, redirects, or captures |
+| Shipped | Export aliased evidence with rule, source entry, confidence, and remediation | Rewriting the same evidence and explaining why a finding was flagged |
+| 1 | Compare specific flows across captures and report new endpoints, changed status codes, changed response field shapes, and differences in cookie attributes | Manually lining up HARs after a release, session change, or role switch |
+| 2 | Group reflected origins and credentialed CORS observations by route, with sample headers and clear uncertainty | Comparing large pages of raw CORS headers and figuring out which responses deserve review |
+| 3 | Correlate security headers and browser cookies with exact response context, including static assets, redirects, sign-in responses, and API responses | Hunting through unrelated requests for headers that actually belong to the affected flow |
+| 4 | Classify sensitive response fields with context and show deduplicated counts, field names, and source entries | Searching large responses for sensitive fields while screening out public configuration and sample data |
+| 5 | Add coverage diagnostics for stripped headers, unavailable bodies, missing initiators, failed loads, and role coverage | Spending time reviewing empty results without knowing what the capture contained |
+| 6 | Add a request timeline and repeatable import profiles for login, bootstrap, refresh, logout, and integration traffic | Reconstructing the sequence of requests behind a single operation |
 
-- strong first-party endpoint extraction on real `/api_v2/...` traffic
-- improved token and cookie taxonomy
-- better host-role and vendor classification
-- compact plus full CORS output modes
-- important-only operator summaries with `--imp` and `--imp-d`
-- HAR-name-based output folders for cleaner repeated use
+The next priority is flow-level comparison with field-shape and cookie-attribute changes. Use separate captures for the same workflow so the comparison can show where behavior changed.
 
-## Main Remaining Risks
+## Acceptance criteria
 
-### Medium
-
-1. Status-behavior correlation is still heuristic
-   - `Statuses Seen: 200, 401` style modeling only appears when the capture contains enough matching evidence.
-   - Real-world auth/bootstrap flow correlation can still be improved.
-
-2. Discovery and third-party classification remain heuristic-heavy
-   - The current model is useful, but some edge cases will always depend on capture quality and app-specific patterns.
-
-3. Important-layer curation still depends on rule quality
-   - The shortlist is much stricter now, but future changes should keep validating against noisy real HARs to avoid drift.
-
-### Low
-
-4. `extractor.py` and `output.py` remain large modules
-   - They are still readable, but long-term maintainability would benefit from splitting by concern.
-
-## Recommended Next Steps
-
-1. Improve success/failure behavior correlation for the same endpoint family.
-2. Add more regression fixtures for noisy real-world HAR patterns.
-3. Expand host-role coverage for long-tail vendors.
-4. Keep refining important-layer grouping so it stays compact under larger captures.
-
-## Bottom Line
-
-HARVESTR is now good enough to be genuinely useful on large real captures, especially when used with:
-
-- full reports for deep review
-- `--imp` for shortlist triage
-- `--imp-d` for single-file operator handoff
-
-The next quality jump is not a redesign. It is continued real-HAR validation plus tighter regression protection.
+- Every finding links to the original capture and zero-based request entry.
+- Name-based signals and observed configuration are distinguished in the output.
+- Missing capture data appears as unavailable coverage.
+- Reports meant for sharing omit credential values and raw request bodies.
+- Real browser captures and controlled positive and negative fixtures test every new rule.

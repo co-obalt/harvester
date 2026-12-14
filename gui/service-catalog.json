@@ -1,0 +1,64 @@
+[
+  {
+    "name": "Google Analytics",
+    "category": "Analytics",
+    "icon": "analytics",
+    "domains": ["google-analytics.com", "analytics.google.com"],
+    "include_subdomains": true,
+    "purpose": "Google Analytics helps site operators measure how people use a site, such as which pages are viewed or which actions people take.",
+    "docs": "https://developers.google.com/tag-platform/learn/sst-fundamentals/5-sst-setup-analytics",
+    "routes": [
+      {
+        "paths": ["/g/collect", "/collect", "/j/collect"],
+        "purpose": "This path matches a Google Analytics event collection endpoint, which is used to send analytics events."
+      }
+    ]
+  },
+  {
+    "name": "Google Tag Manager",
+    "category": "Tag management",
+    "icon": "script",
+    "domains": ["googletagmanager.com"],
+    "include_subdomains": true,
+    "purpose": "Google Tag Manager delivers tags used for measurement, advertising, and other integrations on a website.",
+    "docs": "https://developers.google.com/tag-platform/tag-manager/server-side/dependency-serving",
+    "routes": [
+      {"paths": ["/gtm.js"], "purpose": "This path loads a Tag Manager container script."},
+      {"paths": ["/gtag/js"], "purpose": "This path loads Google's browser tagging library."}
+    ]
+  },
+  {
+    "name": "Stripe.js",
+    "category": "Payments",
+    "icon": "payment",
+    "domains": ["js.stripe.com"],
+    "purpose": "Stripe.js is a browser library that sites use to integrate payment forms and payment methods.",
+    "docs": "https://docs.stripe.com/js",
+    "routes": [
+      {"paths": ["/v3", "/v3/"], "purpose": "This path loads version 3 of Stripe's browser library. Loading the library shows that it was fetched during this session."}
+    ]
+  },
+  {
+    "name": "Mozilla Telemetry",
+    "category": "Telemetry",
+    "icon": "analytics",
+    "domains": ["incoming.telemetry.mozilla.org"],
+    "purpose": "Mozilla Telemetry receives measurement data from Mozilla websites and products.",
+    "docs": "https://mozilla.github.io/data-docs/concepts/pipeline/http_edge_spec.html",
+    "routes": [
+      {"prefix": "/submit/", "purpose": "This path is used to submit telemetry to Mozilla's intake service."}
+    ]
+  },
+  {
+    "name": "jsDelivr",
+    "category": "Content delivery",
+    "icon": "cdn",
+    "domains": ["cdn.jsdelivr.net"],
+    "purpose": "jsDelivr delivers open-source JavaScript and other files from a content delivery network.",
+    "docs": "https://www.jsdelivr.com/",
+    "routes": [
+      {"prefix": "/npm/", "purpose": "This path refers to a file delivered from an npm package."},
+      {"prefix": "/gh/", "purpose": "This path refers to a file delivered from a GitHub repository."}
+    ]
+  }
+]

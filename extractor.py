@@ -1578,12 +1578,13 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
     session_token_like_values: set[str] = set()
     csrf_like_values: set[str] = set()
     generic_secret_like_values: set[str] = set()
-    token_findings: list[dict[str, str]] = []
+    token_findings: list[dict[str, object]] = []
     seen_token_findings: set[tuple[str, str, str, str, str]] = set()
     cookie_findings: list[dict[str, object]] = []
     seen_cookie_findings: set[tuple[str, str, str, bool, bool, str]] = set()
     parameter_findings: list[dict[str, object]] = []
     seen_parameter_findings: set[tuple[str, str, str, str]] = set()
+    entry_index: object = None
 
     def add_token_finding(
         label: str,
@@ -1611,6 +1612,7 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
                 "source_name": source_name,
                 "artifact_type": artifact_type,
                 "artifact_label": artifact_label,
+                "entry_index": entry_index,
             }
         )
 
@@ -1642,6 +1644,7 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
                 "samesite": _safe_text(samesite).strip(),
                 "source": source,
                 "value": _safe_text(value),
+                "entry_index": entry_index,
             }
         )
 
@@ -1649,6 +1652,7 @@ def extract_auth_artifacts(entries: list[dict[str, object]]) -> dict[str, list[s
         if not isinstance(entry, dict):
             continue
 
+        entry_index = entry.get("entry_index")
         host = _safe_text(entry.get("host", ""))
         endpoint_path = _safe_text(entry.get("path", ""))
         endpoint_url = _safe_text(entry.get("url", ""))
@@ -2216,6 +2220,7 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
         host = _sanitize_host(_safe_text(entry.get("host", "")))
         path = _safe_text(entry.get("path", ""))
         sample_url = _safe_text(entry.get("url", ""))
+        evidence_index = entry.get("entry_index")
         status = _normalize_status(entry.get("status", ""))
         request_headers = _as_headers(entry.get("request_headers", {}))
         response_headers = _as_headers(entry.get("response_headers", {}))
@@ -2246,6 +2251,7 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
                         "path": path,
                         "sample_url": sample_url,
                         "role": host_role,
+                        "entry_index": evidence_index,
                     }
                 )
 
@@ -2273,6 +2279,7 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
                         "path": path,
                         "sample_url": sample_url,
                         "redirect_target": redirect_target,
+                        "entry_index": evidence_index,
                     }
                 )
             if _is_useful_interesting_url(redirect_target):
@@ -2309,6 +2316,7 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
                         "allow_origin": cors_headers["allow_origin"],
                         "allow_credentials": cors_headers["allow_credentials"],
                         "expose_headers": cors_headers["expose_headers"],
+                        "entry_index": evidence_index,
                     }
                 )
 
@@ -2328,6 +2336,7 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
                         "initiated_by_chunk": initiator_chunk_name,
                         "script_host_role": _classify_host_role(initiator_host, primary_app_hosts, asset_hosts) if initiator_host else "",
                         "lazy_route_hint": lazy_route_hint,
+                        "entry_index": evidence_index,
                     }
                 )
 
@@ -2345,6 +2354,7 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
                         "content_type": content_type,
                         "response_body_keys": response_body_keys[:20],
                         "error_snippet": _summarize_text_snippet(response_body_text),
+                        "entry_index": evidence_index,
                         "stack_trace_hint": "traceback" in response_body_text.lower()
                         or "exception" in response_body_text.lower(),
                         "rate_limit_headers": {
@@ -2367,6 +2377,7 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
                             "sample_url": sample_url,
                             "response": _summarize_text_snippet(response_body_text),
                             "note": "Unauthenticated bootstrap/session-state probe observed during app startup flow",
+                            "entry_index": evidence_index,
                         }
                     )
 
@@ -2453,6 +2464,7 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
                             "discovered_paths": script_paths,
                             "discovered_api_paths": script_api_paths,
                             "discovered_hosts": script_hosts,
+                            "entry_index": evidence_index,
                         }
                     )
                 route_reference_hints.extend(script_paths)
@@ -2484,6 +2496,7 @@ def extract_context_signals(entries: list[dict[str, object]]) -> dict[str, list[
                         "status": status,
                         "content_type": content_type,
                         "response_body_keys": response_body_keys[:20],
+                        "entry_index": evidence_index,
                     }
                 )
 

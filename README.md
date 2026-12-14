@@ -1,221 +1,105 @@
 # HARVESTR
 
-HARVESTR is a Python CLI that turns browser HAR captures into recon-focused intelligence for pentesting, appsec review, and operator-led traffic analysis.
+HARVESTR turns browser HTTP Archive (HAR) files into an interactive traffic map and terminal reports. Use it to understand the routes, origins, and dependencies captured during a workflow, then open the original HAR entry behind a finding.
 
-It is designed for the moment after you export a real `.har` file and need answers quickly:
+## Install and start
 
-- what first-party APIs exist
-- what auth/session material was seen
-- what config/bootstrap responses matter
-- what routes/pages were exposed
-- what third-party services are in play
-- what deserves immediate follow-up
+Run commands from the project directory with Python 3.11 or newer. HARVESTR uses the Python standard library and requires no package installation.
 
-## Who It Is For
-
-- pentesters
-- bug bounty hunters
-- red teamers
-- application security engineers
-- developers investigating complex web traffic
-
-## Core Design
-
-HARVESTR is built around a practical pipeline:
-
-`HAR -> normalized entries -> extracted intelligence -> scored tiers -> analyst-facing reports`
-
-The tool favors readable heuristics and operator-friendly output over opaque scoring jargon.
-
-## What HARVESTR Extracts
-
-- first-party API endpoints
-- frontend route and page hints
-- auth/session cookies and token material
-- OAuth and bootstrap identifiers
-- config/bootstrap response clues
-- account, tenant, project, persona, and customer field exposure
-- CORS observations
-- host and third-party service roles
-- script and chunk provenance hints
-- telemetry and vendor infrastructure context
-
-## Quick Start
-
-Requirements:
-
-- Python 3.11 or newer
-- no external dependencies
-
-Run a HAR file:
-
-```bash
-python main.py --har path/to/capture.har
+```powershell
+python --version
+python main.py --gui
 ```
 
-Run the included demo:
+On Windows, double-click [Launch HARVESTR.cmd](<Launch HARVESTR.cmd>). The launcher prints the current address and opens the browser. Keep the launcher or terminal open while you use the app. Each launch normally uses a new address on `127.0.0.1`.
 
-```bash
-python main.py --har _smoke_test.har
+To check the CLI with the included sample:
+
+```powershell
+python main.py --har _smoke_test.har --json --imp
 ```
 
-## CLI Flags
+## Record a HAR
 
-```bash
-python main.py --har capture.har
-python main.py --har capture.har --json
-python main.py --har capture.har --imp
-python main.py --har capture.har --imp-d
-python main.py --har capture.har --imp --imp-include-telemetry
-python main.py --har capture.har --imp --imp-include-captcha
+1. Open DevTools → **Network** before starting the workflow. Clear older traffic and enable **Preserve log** if you expect navigations or redirects.
+2. Record the workflow you want to review. Make separate captures for guest, signed-in, or other roles when their requests need to be compared.
+3. Export the network log as a HAR. Start with a sanitized export for traffic mapping. For session-cookie or authorization checks, use a capture that retains the relevant headers and keep the file local. Chrome's sanitized export omits fields such as `Cookie`, `Set-Cookie`, and `Authorization`. [Chrome HAR export guide](https://developer.chrome.com/docs/devtools/network/reference#save-all-network-requests-to-a-har-file)
+4. Keep the HAR and generated artifacts with your local project or assessment files. Review exports before sharing. [Security policy](SECURITY.md)
+
+## GUI workflow
+
+1. Start the workspace and use **Open HAR** to import one or more files, up to 64 MiB each. The first real import replaces the bundled demo. Captures and labels live in the browser tab for that session.
+2. Start with **Reports → Major findings**. Findings with the same rule, priority, origin, method, displayed route, subject, and variant share a group. Open a group and select any **HAR entry** to inspect that occurrence. Use **Finding details** for its confidence and proposed fix. **Review findings** includes cookie flags and other context-dependent observations. **Repeated findings only** filters groups with more than one occurrence in the selected capture scope.
+3. Use **Grouped overview** for a busy capture or **Request detail** to see individual methods and routes. Drag to pan, scroll to zoom, click **Fit** to recenter, or use the minimap to jump.
+4. Click a node or connection. The right inspector explains why it appears, displays its traffic references, and links to the zero-based entry in the original HAR. Pin it to keep it open. The single copy icon beside the heading copies the explanation and displayed fields.
+5. Use **Capture scope** to switch between recordings or view them together. Rename recordings under **Reports → Capture coverage** to make the comparison easier to read.
+6. Use **Map lens** to focus on cross-origin traffic, requests without a recorded initiator or referrer, extension activity, major findings, or routes seen in just one capture. Resource type and search can narrow any lens. Enable **Report links** for other report categories on the map.
+7. Open **Reports → Export redacted evidence** for the current capture scope, or choose **Export this group** inside a finding. Review counts and the local capture alias mapping, then download the JSON. The alias mapping with original names stays in the inspector.
+
+The map shows documents, scripts, APIs, GraphQL, assets, redirects, hosts, browser extensions, and server IPs when those fields are available. Solid and dashed lines distinguish recorded activity from references. A referrer gives context about the referring page. A HAR page group gives navigation context. An IP recorded in the HAR can belong to a proxy or CDN.
+
+The [local service catalog](gui/service-catalog.json) explains recognized services and known URL patterns. Unrecognized origins are explained using their observed requests. The GUI processes imports through the local HARVESTR server and uses no external AI API.
+
+## CLI workflow
+
+```powershell
+python main.py --har "C:\captures\guest.har"
+python main.py --har "C:\captures\guest.har" --json --imp
+python main.py --har "C:\captures\guest.har" --export-evidence
+python main.py --har "C:\captures\signed-in.har" --imp-d --session-cookie app_session
+python main.py --gui --session-cookie app_session
 ```
 
-Flags:
+| Option | Behavior |
+| --- | --- |
+| `--har FILE` | Analyze one HAR and write reports next to it |
+| `--gui` | Start the browser workspace |
+| `--json` | Add JSON reports under `raw/` |
+| `--export-evidence` | Write a shareable `evidence_packet.json` for one HAR. Works independently of `--json` |
+| `--imp` | Write curated review reports under `important/` |
+| `--imp-d` | Write one combined report under `important/`. Takes precedence when combined with `--imp` |
+| `--imp-include-telemetry` | Include telemetry in the curated reports |
+| `--imp-include-captcha` | Include captcha and security bootstrap observations in the curated reports |
+| `--session-cookie NAME` | Check this exact name alongside likely session cookies. Repeat for multiple names |
+| `--help` | Show usage and supported flags |
 
-- `--json`
-  - also writes raw JSON exports
-- `--imp`
-  - writes a curated important-only summary layer under `important/`
-- `--imp-d`
-  - writes a single important-only dump file
-- `--imp-include-telemetry`
-  - includes telemetry-related items in the important layer
-- `--imp-include-captcha`
-  - includes captcha/security bootstrap items in the important layer
+A capture named `guest.har` writes to `guest_output/`. Running the tool again updates reports in that folder. Optional exports from previous runs can be removed when their flags are omitted, so keep other files outside the generated directories.
 
-## Output Layout
+| Report | Use it for |
+| --- | --- |
+| `security_findings.txt` | Grouped major and review findings, each occurrence's HAR entry, confidence, and fixes |
+| `evidence_packet.json` | Explicit redacted export with capture, origin, and route aliases and per-occurrence references |
+| `cookie_audit.txt` | Session cookie issuance, flag findings, and capture coverage |
+| `endpoints.txt`, `subdomains.txt`, `third_party.txt` | Observed API routes, hosts, and external service context |
+| `cors.txt`, `cors_full.txt`, `errors.txt` | Cross-origin response headers, errors, and startup observations |
+| `discovery.txt` | Navigation, JavaScript, API path clues, and source hints |
+| `tokens.txt`, `cookies.txt` | Local review of authentication artifacts and cookie inventory |
+| `important/` | Prioritized operator summaries when requested |
+| `raw/` | Machine-readable surface and context, evidence index, cookie audit, and security findings when requested |
 
-HARVESTR writes a folder named after the HAR file:
+## How to read findings
 
-- `capture.har` -> `capture_output/`
+| Classification | Examples and evidence |
+| --- | --- |
+| **Major** | A credential-like value in a specifically credential-named URL parameter, Basic or Bearer authorization observed over cleartext, a configured session cookie observed over cleartext, or a structurally recognized private-key block in a response |
+| **Review** | A likely session cookie issued without `Secure` or `HttpOnly`, `SameSite=None` without `Secure`, or a session-like cookie observed over cleartext based on a name heuristic |
+| **Traffic observations** | CORS headers, response status, endpoint review tiers, script references, and response field names. Use those clues to decide where to inspect next |
 
-Default output:
+Major is an evidence-priority label. The confidence describes how directly the capture supports the observation. For example, an explicitly credential-named query value earns attention while its validity and TTL still need review. A cookie flag finding shows the captured configuration and its likely consequence. Cookie classification can be inferred from a name or supplied explicitly with `--session-cookie`. [OWASP session management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)
 
-```text
-capture_output/
-├── subdomains.txt
-├── endpoints.txt
-├── tokens.txt
-├── cookies.txt
-├── cors.txt
-├── cors_full.txt
-├── errors.txt
-├── third_party.txt
-├── discovery.txt
-└── important/          (only with --imp or --imp-d)
+Use `evidence_packet.json` for sharing. It retains the rule, priority, confidence, standard HTTP method, HTTP status, and original zero-based HAR index. Capture names, hosts, and paths are replaced with aliases. Other details, including cookie and parameter names, raw headers, query strings, bodies, timestamps, and credentials, are omitted. Local security reports keep display routes, subjects, and origins for investigation. Legacy authentication, discovery, important, and raw recon exports can contain sensitive values.
+
+HARVESTR analyzes captured evidence offline. It does not replay requests or verify whether a credential is valid. Route comparison uses the recorded method, origin, and displayed path, which may group dynamic IDs together. An endpoint missing from a recording may be outside the recorded workflow. Server internals, unseen routes, and authorization rules require other evidence.
+
+## Development and roadmap
+
+```powershell
+python self_check.py
 ```
 
-With `--json`, HARVESTR also writes:
-
-```text
-capture_output/
-└── raw/
-    ├── core_attack_surface.json
-    ├── context_signals.json
-    └── evidence_index.json
-```
-
-## Report Types
-
-### Full-detail reports
-
-- `subdomains.txt`
-  - first-party subdomains plus observed external hosts
-- `endpoints.txt`
-  - first-party API inventory plus frontend route shortlist
-- `tokens.txt`
-  - grouped auth tokens, JWTs, OAuth identifiers, and key material
-- `cookies.txt`
-  - cookie taxonomy with source and metadata
-- `cors.txt`
-  - compact CORS summary
-- `cors_full.txt`
-  - full raw CORS detail
-- `errors.txt`
-  - error responses plus bootstrap/session probe notes
-- `third_party.txt`
-  - third-party roles, telemetry, payments, docs/reference, and vendor context
-- `discovery.txt`
-  - routes, API-like paths, parameters, URLs, bundles, and provenance hints
-
-### Important-only reports
-
-Written when `--imp` is used:
-
-- `00_important_findings.txt`
-- `01_high_value_tokens.txt`
-- `02_emails_and_accounts.txt`
-- `03_high_value_endpoints.txt`
-- `04_auth_and_session_clues.txt`
-- `05_high_value_response_data.txt`
-- `06_follow_up_pointers.txt`
-
-Written when `--imp-d` is used:
-
-- `important_dump.txt`
-
-The important layer is meant to be operator-first:
-
-- deduped
-- stricter than the full reports
-- focused on pentest-relevant material
-- linked back to the full report where more detail exists
-
-## Included Demo Fixture
-
-`_smoke_test.har` is a valid sample HAR included for local verification.
-
-It is useful for:
-
-- confirming the tool runs cleanly
-- understanding the output structure
-- checking parser/extractor changes before using a real capture
-
-## Repository Layout
-
-- `main.py`
-  - CLI entrypoint and flag handling
-- `parser.py`
-  - HAR parsing and normalization
-- `extractor.py`
-  - intelligence extraction and heuristics
-- `scorer.py`
-  - tiering and prioritization
-- `output.py`
-  - text, JSON, and important-layer report writing
-- `self_check.py`
-  - lightweight regression/self-check flow
-
-## Recommended Workflow
-
-1. Export a HAR with the traffic state you care about.
-2. Run HARVESTR with `--imp` first.
-3. Review `important/` for the shortlist.
-4. Pivot into `tokens.txt`, `endpoints.txt`, `discovery.txt`, and `cookies.txt` for deeper follow-up.
-5. Use `cors_full.txt` and `raw/*.json` when you need the uncompressed view.
-
-## Current Strengths
-
-- strong first-party API extraction on real `/api_v2/...` traffic
-- better separation of core app surface vs telemetry noise
-- clearer host-role and vendor classification
-- improved token and cookie taxonomy
-- important-only summary layer for real operator workflows
-
-## Known Limits
-
-- behavior correlation across authenticated and unauthenticated instances is still heuristic
-- some discovery and third-party classification remains heuristic rather than definitive
-- very noisy captures can still produce long full-detail reports
-
-## Documentation
-
-- [TOOL_BREAKPOINTS.md](TOOL_BREAKPOINTS.md)
-- [REVIEW.md](REVIEW.md)
-- [CONTRIBUTING.md](CONTRIBUTING.md)
-- [SECURITY.md](SECURITY.md)
-- [PUBLISHING.md](PUBLISHING.md)
-
-## License
+- [Validation and improvement roadmap](REVIEW.md)
+- [Contributing](CONTRIBUTING.md)
+- [Pipeline and debugging reference](TOOL_BREAKPOINTS.md)
+- [Security policy](SECURITY.md)
 
 HARVESTR is released under the [MIT License](LICENSE).

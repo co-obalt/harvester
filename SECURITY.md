@@ -1,6 +1,6 @@
 # Security Policy
 
-HARVESTR is a defensive and research-oriented CLI for analyzing HAR traffic.
+HARVESTR is a defensive CLI and local browser workspace for analyzing recorded HAR traffic. The GUI sends captures to the loopback process. Treat source HARs as sensitive, especially captures that include sign-in activity.
 
 Because HAR files can contain live secrets, security handling matters at both the parser level and the documentation level.
 
@@ -39,6 +39,8 @@ Include:
 ## Operator Reminder
 
 If you use HARVESTR on a real HAR captured with sensitive data included, generated outputs may also contain sensitive material by design.
+
+Use the explicit redacted evidence export for sharing. Its allowlist keeps rule text, anonymous capture, origin and route aliases, standard request methods, status codes, confidence, and HAR entry numbers. Local security reports and inspector copies can contain private hostnames, cookie or parameter names, displayed routes, and capture filenames.
 
 Treat these as sensitive artifacts:
 

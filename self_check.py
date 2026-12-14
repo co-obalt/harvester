@@ -2,12 +2,152 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from cookie_audit import audit_session_cookies
 from extractor import extract_auth_artifacts, extract_context_signals, extract_endpoints, extract_graphql
 from output import write_output
-from parser import parse_har_file
+from parser import parse_har_document, parse_har_file
 from scorer import score_and_tier
+from security_review import build_security_review
+
+
+def _check_cookie_audit(scored_data: dict[str, object]) -> None:
+    redaction_marker = "audit-fixture-sensitive-value"
+    url = f"https://test.example:8443/account/{redaction_marker}?secret={redaction_marker}"
+    header_sets = [
+        [
+            ("Set-Cookie", f"sessionid={redaction_marker}; Path=/; HttpOnly"),
+            ("set-cookie", f"JSESSIONID={redaction_marker}; Path=/; sEcUrE"),
+            ("Set-Cookie", f"preference={redaction_marker}; Path=/"),
+        ],
+        [("Set-Cookie", "sessionid=deleted; Expires=Thu, 01 Jan 1970 00:00:00 GMT")],
+        [("Set-Cookie", "sessionid=deleted; Max-Age=0")],
+        [("Set-Cookie", f"PHPSESSID={redaction_marker}; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=600")],
+        [("Set-Cookie", "sessionid=a, other=b; Secure")],
+        [("Set-Cookie", f"AccountIdentity={redaction_marker}; Path=/")],
+        [("Set-Cookie", "sessionid=; Path=/")],
+        [("Set-Cookie", f"refresh_token={redaction_marker}; HttpOnly; SameSite=nOnE")],
+        [("Set-Cookie", f"access_token={redaction_marker}; Secure; HttpOnly; SameSite=None")],
+        [],
+    ]
+    entries = [
+        {
+            "startedDateTime": "2026-04-11T12:00:00Z",
+            "request": {"method": "GET", "url": url, "headers": [{"name": "Cookie", "value": "sessionid=abc"}]},
+            "response": {
+                "status": 200,
+                "headers": [{"name": name, "value": value} for name, value in headers],
+                "cookies": [{"name": "sessionid", "value": "abc", "secure": False}],
+            },
+        }
+        for headers in header_sets
+    ]
+    with TemporaryDirectory() as directory:
+        har_path = Path(directory) / "cookies.har"
+        har_path.write_text(json.dumps({"log": {"entries": entries}}), encoding="utf-8")
+        normalized = parse_har_file(har_path)
+        audit = audit_session_cookies(normalized, ["AccountIdentity"])
+        assert audit["status"] == "checked"
+        assert audit["session_cookies_checked"] == 6
+        assert audit["set_cookie_headers_skipped"] == 1
+        findings = audit["findings"]
+        assert [
+            (item["cookie_name"], item["evidence"]["entry_index"], item["rule_id"]) for item in findings
+        ] == [
+            ("sessionid", 0, "session-cookie-missing-secure"),
+            ("JSESSIONID", 0, "session-cookie-missing-httponly"),
+            ("PHPSESSID", 3, "session-cookie-missing-secure"),
+            ("PHPSESSID", 3, "session-cookie-missing-httponly"),
+            ("AccountIdentity", 5, "session-cookie-missing-secure"),
+            ("AccountIdentity", 5, "session-cookie-missing-httponly"),
+            ("refresh_token", 7, "session-cookie-missing-secure"),
+        ]
+        assert findings[0]["evidence"]["origin"] == "https://test.example:8443"
+        assert findings[4]["session_identification"] == "configured_name"
+        assert findings[-1]["evidence"]["same_site"] == "None"
+        assert len(audit_session_cookies(normalized, [])["findings"]) == 5
+        assert audit_session_cookies(normalized[-1:], [])["status"] == "no_set_cookie_evidence"
+        assert audit_session_cookies(normalized[1:3], [])["status"] == "no_session_cookies_observed"
+
+        summary = write_output(scored_data, Path(directory), write_json=True, cookie_audit=audit)
+        text_report = Path(summary["cookie_audit"]).read_text(encoding="utf-8")
+        json_report = Path(summary["cookie_audit_json"]).read_text(encoding="utf-8")
+        assert "HAR entry 0 (zero-based)" in text_report
+        assert "Session cookie missing HttpOnly" in text_report
+        assert "SameSite=None without Secure" in text_report
+        assert json.loads(json_report) == audit
+        assert redaction_marker not in text_report and redaction_marker not in json_report
+
+
+def _check_extension_initiator() -> None:
+    extension = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/script.js"
+    entries = parse_har_document({"log": {"entries": [{
+        "request": {"url": "https://service.example/api/records"},
+        "response": {"status": 200},
+        "serverIPAddress": "192.0.2.18",
+        "_initiator": {"type": "script", "stack": {"callFrames": [], "parent": {"callFrames": [{"url": extension}]}}},
+    }]}})
+    assert entries[0]["initiator_source"] == "initiator"
+    assert entries[0]["initiator_url"] == extension
+    assert entries[0]["server_ip"] == "192.0.2.18"
+
+
+def _check_security_review(scored_data: dict[str, object]) -> None:
+    marker = "fictional-credential-92"
+
+    def request(url: str, headers: list[dict], response: dict | None = None) -> dict:
+        return {"request": {"url": url, "method": "GET", "headers": headers}, "response": response or {"status": 200}}
+
+    authorization = [{"name": "Authorization", "value": f"Bearer {marker}"}]
+    binary = bytes([0x30, 62, 0x02, 60]) + bytes(60)
+    key = base64.b64encode(binary).decode("ascii")
+    pem = f"-----BEGIN PRIVATE KEY-----\n{key}\n-----END PRIVATE KEY-----"
+    entries = parse_har_document({"log": {"entries": [
+        request("http://configured.example/account", authorization + [{"name": "Cookie", "value": f"app_session={marker}"}]),
+        request("https://configured.example/read?access_token=" + marker + "&api_key=" + marker, authorization),
+        request("https://configured.example/redacted?access_token=%5Bredacted%5D", []),
+        request("https://configured.example/config", [], {"status": 200, "content": {"text": json.dumps({"key": pem})}}),
+        request("http://localhost/api", authorization),
+        request("http://configured.example/no-response", authorization, {"status": 0}),
+        request("https://configured.example/login", [], {"status": 200, "headers": [
+            {"name": "Set-Cookie", "value": f"app_session={marker}; HttpOnly"},
+        ]}),
+        request("http://configured.example/session", [{"name": "Cookie", "value": f"sessionid={marker}"}]),
+        request("https://configured.example/example", [], {"status": 200, "content": {
+            "text": "-----BEGIN PRIVATE KEY-----\n[redacted]\n-----END PRIVATE KEY-----",
+        }}),
+        None,
+        request("https://configured.example/read?access_token=" + marker, [], {"status": "403"}),
+    ]}})
+    audit = audit_session_cookies(entries, ["app_session"])
+    report = build_security_review(entries, audit, ["app_session"])
+    assert report["major_count"] == 5
+    assert report["review_count"] == 2
+    assert [(item["entry_index"], item["rule_id"]) for item in report["findings"]] == [
+        (0, "authorization-over-cleartext"), (0, "session-cookie-over-cleartext"),
+        (1, "credential-in-url-query"), (3, "private-key-material-in-response"), (10, "credential-in-url-query"),
+        (6, "session-cookie-missing-secure"), (7, "session-cookie-over-cleartext"),
+    ]
+    with TemporaryDirectory() as directory:
+        summary = write_output(scored_data, Path(directory), write_json=True, security_review=report, export_evidence=True)
+        text_report = Path(summary["security_findings"]).read_text(encoding="utf-8")
+        json_report = Path(summary["security_findings_json"]).read_text(encoding="utf-8")
+        assert "HAR entry #3 (zero-based)" in text_report
+        assert marker not in text_report and marker not in json_report
+        assert key not in text_report and key not in json_report
+        assert "Occurrences: 2" in text_report
+        packet_text = Path(summary["evidence_packet"]).read_text(encoding="utf-8")
+        packet = json.loads(packet_text)
+        repeated = next(group for group in packet["groups"] if group["rule_id"] == "credential-in-url-query")
+        assert packet["group_count"] == 6 and packet["occurrence_count"] == 7
+        assert [item["har_entry_index"] for item in repeated["occurrences"]] == [1, 10]
+        assert [item["http_status"] for item in repeated["occurrences"]] == [200, 403]
+        for private in (marker, key, "configured.example", "/read", "access_token", "app_session"):
+            assert private not in packet_text
 
 
 def _mock_validation_entries() -> list[dict[str, object]]:
@@ -99,6 +239,9 @@ def main() -> int:
         extract_context_signals(entries),
     )
     summary = write_output(scored_data, output_dir, write_json=True)
+    _check_cookie_audit(scored_data)
+    _check_extension_initiator()
+    _check_security_review(scored_data)
 
     assert summary["total_endpoints"] > 0
     assert Path(summary["subdomains"]).exists()

@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 from urllib.parse import urlparse
+
+from evidence import packet_for_review
 
 
 def _as_list(value: object) -> list[object]:
@@ -112,6 +115,73 @@ def _write_text_file(file_path: Path, content: str) -> None:
 
 def _write_json_file(file_path: Path, data: object) -> None:
     file_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _render_security_review(report: dict[str, object]) -> str:
+    lines = ["HARVESTR Security Findings", "",
+             f"HAR entries checked: {report['entries_checked']}",
+             f"Major findings: {report['major_count']}",
+             f"Review findings: {report['review_count']}",
+             f"Finding groups: {len(_as_list(report['groups']))}",
+             f"Cookie coverage: {str(report['cookie_status']).replace('_', ' ')}", "",
+             "Priority reflects recorded evidence and review urgency. Impact depends on context."]
+    findings = _as_list(report["findings"])
+    groups = [_as_dict(group) for group in _as_list(report["groups"])]
+    for priority in ("major", "review"):
+        lines.extend(["", priority.upper(), ""])
+        prioritized = [group for group in groups if group["priority"] == priority]
+        if not prioritized:
+            lines.append("No matching evidence observed.")
+        for group in prioritized:
+            indexes = _as_list(group["occurrence_indexes"])
+            lines.extend([
+                str(group["title"]),
+                f"  Route: {group['method']} {group['path']} · {group['origin']}",
+                f"  Subject: {group['subject']} · Occurrences: {len(indexes)}",
+            ])
+            for index in indexes:
+                item = _as_dict(findings[index])
+                lines.append(f"  Evidence: HAR entry #{item['entry_index']} (zero-based) · Confidence: {item['confidence']}")
+            first = _as_dict(findings[indexes[0]])
+            lines.extend([f"  Observation: {first['observation']}", f"  Recommended action: {first['remediation']}", ""])
+    return "\n".join(lines)
+
+
+def _render_cookie_audit(audit: dict[str, object]) -> str:
+    findings = _as_list(audit["findings"])
+    counts = Counter(_as_dict(item).get("rule_id") for item in findings)
+    lines = [
+        "Session Cookie Audit",
+        "",
+        f"Set-Cookie records inspected: {audit['set_cookie_headers_inspected']}",
+        f"Set-Cookie records skipped (malformed or combined): {audit['set_cookie_headers_skipped']}",
+        f"Session cookies checked: {audit['session_cookies_checked']}",
+        f"Missing Secure findings: {counts['session-cookie-missing-secure']}",
+        f"Missing HttpOnly findings: {counts['session-cookie-missing-httponly']}",
+    ]
+    if audit["status"] == "no_set_cookie_evidence":
+        lines.extend(["", "No usable response Set-Cookie headers were captured. The checks could not be evaluated."])
+    elif audit["status"] == "no_session_cookies_observed":
+        lines.extend(["", "No session-cookie issuance matched the rule. Use --session-cookie for custom names."])
+    elif not findings:
+        lines.extend(["", "All checked session-cookie issuances included Secure and HttpOnly."])
+
+    for item in findings:
+        finding = _as_dict(item)
+        evidence = _as_dict(finding["evidence"])
+        identification = "configured name" if finding["session_identification"] == "configured_name" else "inferred from name"
+        lines.extend(
+            [
+                "",
+                str(finding["title"]),
+                f"  Cookie: {finding['cookie_name']} ({identification})",
+                f"  Origin: {evidence['origin']}",
+                f"  Evidence: response Set-Cookie in HAR entry {evidence['entry_index']} (zero-based)",
+                f"  Observation: {evidence.get('observation', finding['title'])}",
+                f"  Fix: {finding['remediation']}",
+            ]
+        )
+    return "\n".join(lines)
 
 
 def _render_simple_section(title: str, values: list[str]) -> str:
@@ -1821,12 +1891,38 @@ def write_output(
     write_imp_dump: bool = False,
     imp_include_telemetry: bool = False,
     imp_include_captcha: bool = False,
+    cookie_audit: dict[str, object] | None = None,
+    security_review: dict[str, object] | None = None,
+    export_evidence: bool = False,
 ) -> dict[str, object]:
     output_dir.mkdir(parents=True, exist_ok=True)
     summary = _build_summary(scored_data)
     output_summary: dict[str, object] = {**summary, **_write_text_outputs(scored_data, output_dir)}
+    if cookie_audit is not None:
+        audit_path = output_dir / "cookie_audit.txt"
+        _write_text_file(audit_path, _render_cookie_audit(cookie_audit))
+        output_summary["cookie_audit"] = str(audit_path.resolve())
+    if security_review is not None:
+        findings_path = output_dir / "security_findings.txt"
+        _write_text_file(findings_path, _render_security_review(security_review))
+        output_summary["security_findings"] = str(findings_path.resolve())
+        output_summary["major_security_findings"] = security_review["major_count"]
+        output_summary["review_security_findings"] = security_review["review_count"]
+        output_summary["security_finding_groups"] = len(_as_list(security_review["groups"]))
+        if export_evidence:
+            packet_path = output_dir / "evidence_packet.json"
+            _write_json_file(packet_path, packet_for_review(security_review))
+            output_summary["evidence_packet"] = str(packet_path.resolve())
     if write_json:
         output_summary.update(_write_json_outputs(scored_data, output_dir, summary))
+        if cookie_audit is not None:
+            audit_json_path = output_dir / "raw" / "cookie_audit.json"
+            _write_json_file(audit_json_path, cookie_audit)
+            output_summary["cookie_audit_json"] = str(audit_json_path.resolve())
+        if security_review is not None:
+            findings_json_path = output_dir / "raw" / "security_findings.json"
+            _write_json_file(findings_json_path, security_review)
+            output_summary["security_findings_json"] = str(findings_json_path.resolve())
     else:
         raw_dir = output_dir / "raw"
         if raw_dir.exists():

@@ -7,15 +7,11 @@ import json
 import sys
 from pathlib import Path
 
-from extractor import (
-    extract_auth_artifacts,
-    extract_context_signals,
-    extract_endpoints,
-    extract_graphql,
-)
+from analysis import analyze_entries
+from cookie_audit import audit_session_cookies
 from output import write_output
-from parser import parse_har_file
-from scorer import score_and_tier
+from parser import COOKIE_NAME_PATTERN, parse_har_file
+from security_review import build_security_review
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
@@ -23,12 +19,19 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="HARVESTR: parse a HAR file and extract prioritized recon findings."
     )
-    parser.add_argument("--har", required=True, help="Path to the .har file to parse.")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--har", help="Path to the .har file to parse.")
+    mode.add_argument("--gui", action="store_true", help="Open the local HAR workspace in your browser.")
     parser.add_argument("--json", action="store_true", help="Also write raw JSON output files.")
+    parser.add_argument("--export-evidence", action="store_true", help="Write a shareable redacted evidence packet for the HAR.")
     parser.add_argument("--imp", action="store_true", help="Write important-only pentest/recon summaries into output/important/.")
     parser.add_argument("--imp-d", action="store_true", help="Write a single important-only dump file into output/important/.")
     parser.add_argument("--imp-include-telemetry", action="store_true", help="Include telemetry-related items in important output.")
     parser.add_argument("--imp-include-captcha", action="store_true", help="Include captcha/security bootstrap items in important output.")
+    parser.add_argument(
+        "--session-cookie", action="append", default=[], metavar="NAME",
+        help="Also audit this exact session-cookie name. Repeat for multiple names.",
+    )
     return parser
 
 
@@ -49,15 +52,22 @@ def main() -> int:
     """Run the CLI tool."""
     parser = build_argument_parser()
     args = parser.parse_args()
+    if args.gui and args.export_evidence:
+        parser.error("--export-evidence requires --har")
+    if any(not COOKIE_NAME_PATTERN.fullmatch(name) for name in args.session_cookie):
+        parser.error("--session-cookie expects a cookie name")
 
     try:
+        if args.gui:
+            from gui_server import run_gui
+
+            run_gui(args.session_cookie)
+            return 0
+
         har_path = validate_har_path(args.har)
         entries = parse_har_file(har_path)
-        auth_artifacts = extract_auth_artifacts(entries)
-        endpoints = extract_endpoints(entries)
-        graphql_ops = extract_graphql(entries)
-        context_signals = extract_context_signals(entries)
-        scored_data = score_and_tier(endpoints, auth_artifacts, graphql_ops, context_signals)
+        scored_data = analyze_entries(entries)
+        cookie_audit = audit_session_cookies(entries, args.session_cookie)
         output_summary = write_output(
             scored_data,
             har_path.parent / f"{har_path.stem}_output",
@@ -66,6 +76,9 @@ def main() -> int:
             write_imp_dump=args.imp_d,
             imp_include_telemetry=args.imp_include_telemetry,
             imp_include_captcha=args.imp_include_captcha,
+            cookie_audit=cookie_audit,
+            security_review=build_security_review(entries, cookie_audit, args.session_cookie),
+            export_evidence=args.export_evidence,
         )
     except (FileNotFoundError, ValueError, OSError, json.JSONDecodeError) as error:
         print(f"Error: {error}", file=sys.stderr)
@@ -74,6 +87,9 @@ def main() -> int:
     print("=== HARVESTR Complete ===")
     print(f"Total Entries Parsed : {len(entries)}")
     print(f"Total Endpoints      : {output_summary['total_endpoints']}")
+    print(f"Major Findings       : {output_summary['major_security_findings']}")
+    print(f"Review Findings      : {output_summary['review_security_findings']}")
+    print(f"Finding Groups       : {output_summary['security_finding_groups']}")
     print(f"Tier 1 (High)        : {output_summary['total_tier1']}")
     print(f"Tier 2 (Medium)      : {output_summary['total_tier2']}")
     print(f"Tier 3 (Low)         : {output_summary['total_tier3']}")
@@ -89,13 +105,17 @@ def main() -> int:
     print(f"Endpoints            : {output_summary['endpoints']}")
     print(f"Tokens               : {output_summary['tokens']}")
     print(f"Cookies              : {output_summary['cookies']}")
+    print(f"Cookie Audit         : {output_summary['cookie_audit']}")
+    print(f"Security Findings    : {output_summary['security_findings']}")
+    if args.export_evidence:
+        print(f"Evidence Packet      : {output_summary['evidence_packet']}")
     print(f"CORS                 : {output_summary['cors']}")
     if "cors_full" in output_summary:
         print(f"CORS Full            : {output_summary['cors_full']}")
     print(f"Errors               : {output_summary['errors']}")
     print(f"Third-Party          : {output_summary['third_party']}")
     print(f"Discovery            : {output_summary['discovery']}")
-    if args.imp:
+    if "00_important_findings" in output_summary:
         print("Important Summaries  :")
         for key in (
             "00_important_findings",
@@ -113,6 +133,8 @@ def main() -> int:
         print(f"Core Attack Surface  : {output_summary['core_attack_surface']}")
         print(f"Context Signals      : {output_summary['context_signals']}")
         print(f"Evidence Index       : {output_summary['evidence_index']}")
+        print(f"Cookie Audit JSON    : {output_summary['cookie_audit_json']}")
+        print(f"Security Review JSON : {output_summary['security_findings_json']}")
 
     return 0
 
