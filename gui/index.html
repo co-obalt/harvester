@@ -23,9 +23,10 @@
     <div class="toolbar">
       <div class="view-heading"><h1 id="view-title">Traffic map</h1><p id="view-subtitle"></p></div>
       <div class="filters">
+        <button id="flow-diff" class="button" aria-controls="inspector" aria-pressed="false">Flow Diff</button>
         <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="Search capture" placeholder="Find a host, route, or method"></label>
         <label class="filter"><span class="sr-only">Resource type</span><select id="kind"><option value="">All traffic</option></select></label>
-        <label class="filter"><span class="sr-only">Map detail</span><select id="map-detail"><option value="requests">Request detail</option><option value="overview">Grouped overview</option></select></label>
+        <label id="map-detail-filter" class="filter"><span class="sr-only">Map detail</span><select id="map-detail"><option value="requests">Request detail</option><option value="overview">Grouped overview</option></select></label>
         <label id="capture-filter" class="filter" hidden><span class="sr-only">Capture scope</span><select id="capture-scope"></select></label>
         <label class="filter"><span class="sr-only">Map lens</span><select id="lens">
           <option value="all">All connections</option><option value="crossOrigin">Cross-origin traffic</option>

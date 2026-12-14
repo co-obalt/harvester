@@ -1,11 +1,12 @@
 import {element, renderGraph} from "./graph.js";
 import {explainConnection, explainNode, explainReport, explainRequest} from "./explanations.js";
 import {buildWorkspace, LENSES, matchesLens, routeKey} from "./workspace-model.js";
+import {buildFlowDiff, expandFlowRequests, FLOW_STATES} from "./flow-diff.js";
 
 const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(node => [node.id, node]));
 const number = new Intl.NumberFormat();
 const overviewThreshold = 65;
-const state = {captures: [], scope: "", lens: "all", query: "", kind: "", overview: false, pinned: false};
+const state = {captures: [], scope: "", lens: "all", query: "", kind: "", overview: false, pinned: false, diff: null};
 let graph = null;
 let workspace = buildWorkspace([]);
 let nextCapture = 0;
@@ -97,7 +98,8 @@ function result(title, subtitle, handler) {
 }
 
 function requestRow(request, back = null) {
-  return result(`${request.method} ${request.path}`, `${request.captureLabel} · #${request.index} · ${request.origin} · ${request.status || "Status unavailable"}`,
+  const title = `${request.method} ${request.path}` + (request.flowOperation ? ` · ${request.flowOperation.label}` : "");
+  return result(title, `${request.captureLabel} · #${request.index} · ${request.origin} · ${request.status || "Status unavailable"}`,
     () => showRequest(request, back));
 }
 
@@ -175,6 +177,8 @@ function showRequest(request, back, connections = []) {
       ["HTTP status", request.status || "Unavailable"], ["Resource", request.kind],
       ["Started", request.started_at], ["Content type", request.mime],
       ["Browser resource type", request.resource_type], ["Server IP", request.server_ip],
+      ["GraphQL operations", (request.flowOperation ? [request.flowOperation] : request.flow?.operations || [])
+        .map(operation => operation.label + (operation.operation_type ? ` (${operation.operation_type})` : "")).join(", ")],
       ["Service", request.service?.name || ""], ["Domain match", request.service?.matched_domain || ""],
       ["Service documentation", request.service?.docs || ""],
       [request.source.kind, `${request.source.label} · ${request.source.detail}`],
@@ -185,6 +189,7 @@ function showRequest(request, back, connections = []) {
   ];
   const essentials = 6;
   evidence.push(...heading(`${request.method} ${request.path}`, explainRequest(request), values, values.slice(0, essentials)));
+  evidence.push(button("View original HAR entry", () => showOriginalEntry(request, () => showRequest(request, back, connections))));
   const neighbors = connectionList(connections, () => showRequest(request, back, connections));
   const comparison = routeComparison(request);
   if (comparison) evidence.push(comparison);
@@ -197,6 +202,26 @@ function showRequest(request, back, connections = []) {
       result(item.title, section.label, () => showReport(item, () => showRequest(request, back, connections)))));
   }
   openInspector("Request evidence", evidence);
+}
+
+async function showOriginalEntry(request, back) {
+  const capture = state.captures.find(item => item.id === request.captureId);
+  const content = element("div", "original-entry");
+  content.append(element("p", "muted", "Reading the original HAR entry…"));
+  openInspector("Original HAR entry", [button("← Back to request evidence", back, "button back"),
+    element("h3", "", `${request.captureLabel} · Entry ${request.index}`),
+    element("p", "muted", "This entry can contain credentials and private data from the capture."), content]);
+  try {
+    const source = capture.file || await fetch("/demo.har");
+    const bytes = new Uint8Array(await source.arrayBuffer());
+    const encoding = bytes[0] === 255 && bytes[1] === 254 ? "utf-16le" :
+      bytes[0] === 254 && bytes[1] === 255 ? "utf-16be" : "utf-8";
+    const entry = JSON.parse(new TextDecoder(encoding).decode(bytes)).log.entries[request.index];
+    if (!entry) throw new Error("HAR entry unavailable.");
+    if (content.isConnected) content.replaceChildren(element("pre", "", JSON.stringify(entry, null, 2)));
+  } catch {
+    if (content.isConnected) content.replaceChildren(element("p", "muted", "Could not read this entry from the capture."));
+  }
 }
 
 function inspectorRows(items, render, page, goTo) {
@@ -481,7 +506,144 @@ function showCaptures() {
   openInspector("Capture coverage", sections);
 }
 
+function flowTitle(row) {
+  const route = `${row.request.method} ${row.request.path}`;
+  return row.operation ? `${row.operation.label} · ${route}` : route;
+}
+
+function updateFlowDiff() {
+  const diff = state.diff;
+  if (!diff) return;
+  if (![diff.before, diff.after].every(id => state.captures.some(capture => capture.id === id))) {
+    state.diff = null;
+    return;
+  }
+  const requests = scopeEntries();
+  diff.rows = buildFlowDiff(requests.filter(request => request.captureId === diff.before),
+    requests.filter(request => request.captureId === diff.after));
+}
+
+function showFlowDiff() {
+  const diff = state.diff;
+  ui.reports.setAttribute("aria-expanded", "false");
+  if (state.captures.length < 2) {
+    openInspector("Flow Diff", [element("p", "", "Open two HAR files to compare the same workflow across roles, settings, or releases."),
+      button("Open HAR files", () => ui["har-file"].click(), "button primary")]);
+    return;
+  }
+  const controls = element("div", "diff-controls");
+  function select(label, options, selected) {
+    const field = element("label", "filter");
+    const input = element("select");
+    input.setAttribute("aria-label", label);
+    input.append(...options.map(([value, name]) => new Option(name, value)));
+    input.value = selected;
+    field.append(element("span", "", label), input);
+    controls.append(field);
+    return input;
+  }
+  const options = state.captures.map(capture => [capture.id, capture.label]);
+  const before = select("Before", options, diff?.before || options[0][0]);
+  const after = select("After", options, diff?.after || options[1][0]);
+  const side = select("Map view", [["both", "Both captures"], ["before", "Before capture"],
+    ["after", "After capture"]], diff?.side || "both");
+  const filter = select("Show", [["changes", "Changes and evidence gaps"], ["all", "All traffic"],
+    ...Object.entries(FLOW_STATES)], diff?.filter || "changes");
+  const message = element("p", "muted");
+  const actions = element("div", "diff-actions");
+  const compare = button("Compare captures", () => {
+    state.diff = {before: before.value, after: after.value, side: side.value, filter: filter.value};
+    updateFlowDiff();
+    updateScope();
+    renderMap();
+    showFlowDiff();
+  }, "button primary");
+  function validatePair() {
+    compare.disabled = before.value === after.value;
+    message.textContent = compare.disabled ? "Choose two different captures." : "";
+  }
+  before.addEventListener("change", validatePair);
+  after.addEventListener("change", validatePair);
+  validatePair();
+  actions.append(compare);
+  if (diff) actions.append(button("Exit Flow Diff", () => {
+    state.diff = null;
+    updateScope();
+    renderMap();
+    closeInspector();
+  }));
+  const sections = [element("p", "muted", "Compare observed routes, GraphQL operations, response fields, and cookie flags."), controls, actions, message];
+  if (diff) {
+    const rows = [...diff.rows.values()].filter(row => flowFilter(row, diff));
+    const list = element("div", "inspector-list");
+    function render(page = 0) {
+      list.replaceChildren(...inspectorRows(rows, row => result(flowTitle(row),
+        `${FLOW_STATES[row.status]} · ${row.request.origin}`, () => showFlowChange(row)), page, render));
+    }
+    render();
+    sections.push(element("h4", "", countLabel(rows.length, "comparison")), list);
+  }
+  openInspector("Flow Diff", sections);
+}
+
+function flowFilter(row, {filter, side}) {
+  if (side !== "both" && !row[side].length) return false;
+  return filter === "all" || (filter === "changes" ? row.status !== "unchanged" : row.status === filter);
+}
+
+function showFlowChange(row, connections = []) {
+  const descriptions = {
+    added: "This route or operation was recorded in the after capture only. It may already have existed outside the before recording.",
+    "before-only": "This route or operation was recorded in the before capture only. Check whether the after workflow reached the same step.",
+    changed: "Both captures recorded this route or operation. The fields below show what changed in the recorded traffic.",
+    unavailable: "The capture evidence is insufficient for a reliable comparison. Open Evidence limits for details.",
+    unchanged: "Fields with comparable evidence show the same observations in both captures.",
+  };
+  const label = side => state.captures.find(capture => capture.id === state.diff[side]).label;
+  const back = () => showFlowChange(row, connections);
+  const values = [["Change", FLOW_STATES[row.status]], ["Origin", row.request.origin], ["Before", label("before")], ["After", label("after")]];
+  const references = requests => [...new Set(requests.map(request => `#${request.index}`))].join(", ");
+  const copyValues = values.concat([["Before HAR entries", references(row.before)], ["After HAR entries", references(row.after)]],
+    row.changes.map(change => [change.label, `Before ${change.before.join(", ")}\nAfter ${change.after.join(", ")}`]),
+    row.gaps.map(gap => ["Evidence limit", gap]));
+  const sections = [button("← Back to Flow Diff", showFlowDiff, "button back"),
+    ...heading(flowTitle(row), [descriptions[row.status]], copyValues, values)];
+  for (const change of row.changes) {
+    const comparison = element("section", "inspector-section");
+    const sides = element("dl", "diff-values");
+    for (const [title, observed] of [["Before", change.before], ["After", change.after]]) {
+      const column = element("div");
+      column.append(element("dt", "", title), element("dd", "", observed.join("\n")));
+      sides.append(column);
+    }
+    comparison.append(element("h4", "", change.label), sides);
+    sections.push(comparison);
+  }
+  if (row.gaps.length) {
+    const gaps = element("details", "inspector-section connection-list");
+    gaps.append(element("summary", "", "Evidence limits"), ...row.gaps.map(gap => element("p", "muted", gap)));
+    sections.push(gaps);
+  }
+  for (const [side, title, possible] of [["before", "Before", row.possibleBefore], ["after", "After", row.possibleAfter]]) {
+    const section = element("section", "inspector-section");
+    section.append(element("h4", "", `${title} HAR requests`), element("p", "muted", label(side)));
+    const requests = row[side].length ? row[side] : possible;
+    if (!row[side].length) section.append(element("p", "muted", possible.length ? "Possible matches at the same endpoint." : "No matching entry in this capture."));
+    const list = element("div");
+    function render(page = 0) {
+      list.replaceChildren(...inspectorRows(requests, request => requestRow(request, back), page, render));
+    }
+    render();
+    section.append(list);
+    sections.push(section);
+  }
+  const neighbors = connectionList(connections, back);
+  if (neighbors) sections.push(neighbors);
+  openInspector("Flow change", sections);
+}
+
 function inScope(id) {
+  if (state.diff) return state.diff.before === id || state.diff.after === id;
   return !state.scope || state.scope === id;
 }
 
@@ -489,37 +651,46 @@ function scopeEntries() {
   return [...workspace.entries.values()].filter(request => inScope(request.captureId));
 }
 
-function filterRequests() {
-  return scopeEntries().filter(request => (!state.kind || request.kind === state.kind) &&
+function matchesFilters(request) {
+  return (!state.kind || request.kind === state.kind) &&
     matchesLens(request, state.lens, workspace.routeCoverage) &&
     [request.method, request.origin, request.path, request.status, request.source.label, request.source.detail,
-      request.kind, request.role, request.service?.name, request.server_ip, request.captureLabel]
-      .join(" ").toLowerCase().includes(state.query));
+      request.kind, request.role, request.service?.name, request.server_ip, request.captureLabel, request.flowOperation?.label]
+      .join(" ").toLowerCase().includes(state.query);
 }
 
 function renderMap() {
   graph?.destroy();
   graph = null;
-  const requests = filterRequests();
+  const diff = state.diff;
+  const rows = diff ? [...diff.rows.values()].filter(row => flowFilter(row, diff) &&
+    (row.before.some(matchesFilters) || row.after.some(matchesFilters))) : [];
+  const requests = diff ? rows.flatMap(row => diff.side === "both" ? [...row.before, ...row.after] : row[diff.side]) :
+    (state.overview ? scopeEntries() : expandFlowRequests(scopeEntries())).filter(matchesFilters);
   const lens = ui.lens.selectedOptions[0].text;
-  ui["view-subtitle"].textContent = number.format(requests.length) + " requests · " +
+  ui["view-title"].textContent = diff ? "Flow Diff" : "Traffic map";
+  const comparisonSide = diff?.side === "before" ? "Before capture" : diff?.side === "after" ? "After capture" : "Before → after";
+  ui["view-subtitle"].textContent = diff ? countLabel(rows.length, "comparison") + " · " + comparisonSide :
+    countLabel(new Set(requests.map(request => request.id)).size, "request") + " · " +
     (state.lens === "all" ? (state.overview ? "Grouped by origin and type" : "Observed routes") : lens);
   ui["view-subtitle"].title = LENSES[state.lens];
   if (!requests.length) {
-    ui.viewport.replaceChildren(element("p", "empty", "No captured requests match these filters."));
+    ui.viewport.replaceChildren(element("p", "empty", diff ? "No comparisons match these filters." : "No captured requests match these filters."));
     ui["zoom-level"].textContent = "—";
     return;
   }
   graph = renderGraph(ui.viewport, requests, workspace.linkedReports, {
-    overview: state.overview,
-    multipleCaptures: state.captures.length > 1 && !state.scope,
+    overview: !diff && state.overview,
+    flowDiff: diff?.rows,
+    multipleCaptures: Boolean(diff) || state.captures.length > 1 && !state.scope,
     reportLinks: ui["include-analysis"].checked,
     minimap: ui.minimap,
     onZoom: zoom => { ui["zoom-level"].textContent = Math.round(zoom * 100) + "%"; },
     onSelect: (node, trigger, connections) => {
       inspectorTrigger = trigger;
       ui.reports.setAttribute("aria-expanded", "false");
-      if (node.type === "resource" && node.requests.length === 1) showRequest(node.requests[0], null, connections);
+      if (node.diffKey) showFlowChange(diff.rows.get(node.diffKey), connections);
+      else if (node.type === "resource" && node.requests.length === 1) showRequest(node.requests[0], null, connections);
       else if (node.type === "finding" && node.findingKey) showFindingGroup(findingGroupInScope(node.findingKey), null, 0, connections);
       else showGroup(node, connections);
     },
@@ -533,6 +704,7 @@ function renderMap() {
 }
 
 function setCaptureScope(scope) {
+  state.diff = null;
   state.scope = scope;
   updateScope();
   renderMap();
@@ -546,15 +718,18 @@ function updateScope() {
   const options = [new Option("All captures", ""), ...state.captures.map(capture => new Option(capture.label, capture.id))];
   ui["capture-scope"].replaceChildren(...options);
   ui["capture-scope"].value = state.scope;
-  ui["capture-filter"].hidden = state.captures.length < 2;
-  ui["single-capture-lens"].disabled = state.captures.length < 2;
-  if (state.captures.length < 2 && state.lens === "unique") {
+  ui["capture-filter"].hidden = state.captures.length < 2 || Boolean(state.diff);
+  ui["map-detail-filter"].hidden = Boolean(state.diff);
+  ui["flow-diff"].setAttribute("aria-pressed", String(Boolean(state.diff)));
+  ui["single-capture-lens"].disabled = state.captures.length < 2 || Boolean(state.diff);
+  if (ui["single-capture-lens"].disabled && state.lens === "unique") {
     state.lens = "all";
     ui.lens.value = "all";
   }
   ui["capture-name"].textContent = captures.length === 1 ? captures[0].label + " · Local analysis" :
     (captures.length ? number.format(captures.length) + " captures · Local analysis" : "");
-  const counts = [
+  const counts = state.diff ? Object.entries(FLOW_STATES).map(([status, label]) => [label,
+    [...state.diff.rows.values()].filter(row => row.status === status).length]) : [
     ["Requests", requests.length],
     ["Origins", new Set(requests.map(request => request.origin)).size],
     ["External services", new Set(requests.filter(request => request.party === "third").map(request => request.origin)).size],
@@ -574,6 +749,7 @@ function updateScope() {
 
 function refreshWorkspace() {
   workspace = buildWorkspace(state.captures);
+  updateFlowDiff();
   updateScope();
   renderMap();
 }
@@ -608,12 +784,13 @@ async function fetchCaptures(files = []) {
         const model = await readCapture(file);
         if (file && state.captures.every(capture => capture.demo)) {
           state.captures = [];
+          state.diff = null;
           replaced = true;
         }
         let label = name;
         for (let suffix = 2; state.captures.some(capture => capture.label === label); suffix++) label = name + " (" + suffix + ")";
         const id = "capture-" + (++nextCapture);
-        state.captures.push({id, name, label, model, demo: !file});
+        state.captures.push({id, name, label, model, file, demo: !file});
         state.scope = file ? "" : id;
         imported++;
       } catch (error) {
@@ -644,6 +821,11 @@ async function fetchCaptures(files = []) {
 
 ui.open.addEventListener("click", () => ui["har-file"].click());
 ui.demo.addEventListener("click", () => fetchCaptures());
+ui["flow-diff"].addEventListener("click", () => {
+  graph?.clear();
+  inspectorTrigger = ui["flow-diff"];
+  showFlowDiff();
+});
 ui.reports.setAttribute("aria-controls", "inspector");
 ui.reports.setAttribute("aria-expanded", "false");
 ui.reports.addEventListener("click", () => {

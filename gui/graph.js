@@ -68,6 +68,7 @@ function makeButton(node, select) {
   control.type = "button";
   control.dataset.tone = node.tone;
   control.dataset.type = node.type;
+  if (node.diffState) control.dataset.diff = node.diffState;
   control.dataset.nodeId = node.id;
   control.title = node.label + " · " + node.detail;
   control.setAttribute("aria-label", node.label + ", " + node.detail + ", " + node.requests.length + " requests");
@@ -78,6 +79,7 @@ function makeButton(node, select) {
   const label = element("span", "node-title", node.short || node.label);
   control.append(badge, label);
   if (node.type === "host") control.append(element("span", "node-meta", node.detail));
+  if (node.diffState) control.append(element("span", "node-meta diff-badge", node.detail));
   control.addEventListener("click", event => {
     if (event.detail === 0) select(node.id);
   });

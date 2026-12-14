@@ -40,6 +40,16 @@ The map shows documents, scripts, APIs, GraphQL, assets, redirects, hosts, brows
 
 The [local service catalog](gui/service-catalog.json) explains recognized services and known URL patterns. Unrecognized origins are explained using their observed requests. The GUI processes imports through the local HARVESTR server and uses no external AI API.
 
+### Compare captures with Flow Diff
+
+1. Record and import two HARs from the same application. Repeat the same workflow for a release comparison, or capture the relevant steps in two roles to compare their observed traffic.
+2. Open **Flow Diff**, choose **Before** and **After**, then select **Compare captures**. Use **Map view** to switch between the combined map and either capture. Choose **All traffic** under **Show** to include unchanged routes. Use search to find a host, route, or GraphQL operation by name.
+3. Select any labeled node or comparison row. The inspector shows before and after HTTP statuses, JSON field paths, GraphQL document fingerprints, or cookie flags when those observations changed. Select a request from either side, then **View original HAR entry** to read its original JSON in the browser. The original entry may include credentials. Use **Reports → Export redacted evidence** to share grouped findings.
+
+Flow Diff matches the recorded origin, method, and displayed path. It separates GraphQL operations by name, an anonymous document fingerprint, or an observed persisted query identifier. An HTTP batch can appear as multiple operation nodes with the same original entry number. Operation name matching is case-sensitive. A changed anonymous document has a different fingerprint and can appear as separate before-only and added operations.
+
+**Added** and **Only before** describe what each capture contains. A changed status or newly observed field can guide a release or role review. Access rules and exploitability require separate evidence. **Evidence limits** explains missing bodies, uncertain operation identity, and absent `Set-Cookie` records. Cookie flag comparison uses recorded `Set-Cookie` headers for the same name, domain, and path.
+
 ## CLI workflow
 
 ```powershell
@@ -95,7 +105,10 @@ HARVESTR analyzes captured evidence offline. It does not replay requests or veri
 
 ```powershell
 python self_check.py
+node flow_diff_check.mjs
 ```
+
+The JavaScript check was run with Node.js 24. The GUI runs in the browser with no Node.js dependency.
 
 - [Validation and improvement roadmap](REVIEW.md)
 - [Contributing](CONTRIBUTING.md)

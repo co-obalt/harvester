@@ -8,20 +8,26 @@ The capture contained 147 referrer-based references and 2 HAR page group referen
 
 The same public capture is also useful for verifying an empty evidence export with capture coverage intact. Use controlled captures with repeated observations to verify grouping, severity, stable request references, and redacted output.
 
+## Flow Diff validation
+
+- Two Chrome captures from a controlled browser workflow recorded distinct operations at the same `POST /graphql` URL. Their HTTP statuses all stayed at 200. The map showed the added and before-only operations separately. The inspector showed the changed profile fields, GraphQL document, and session cookie flags, and the original JSON matched both source entries.
+- Fresh Chrome captures of the MDN `Accept` and `Content-Type` documentation contained 84 and 81 requests respectively. Flow Diff showed the second document as added, and its evidence opened the exact original entry. [Accept](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Accept) · [Content-Type](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Type)
+- The Python and JavaScript checks cover operation selection, GraphQL batches, missing evidence, changes to response fields, and graph-to-entry references.
+
 ## What will save the most review time
 
 | Priority | Improvement | Manual work it replaces |
 | --- | --- | --- |
 | Shipped | Group repeated findings and keep each original HAR entry | Reading many copies of the same finding across browser retries, redirects, or captures |
 | Shipped | Export aliased evidence with rule, source entry, confidence, and remediation | Rewriting the same evidence and explaining why a finding was flagged |
-| 1 | Compare specific flows across captures and report new endpoints, changed status codes, changed response field shapes, and differences in cookie attributes | Manually lining up HARs after a release, session change, or role switch |
+| Shipped | Compare two flows by route and GraphQL operation, with status, JSON field, and cookie flag changes backed by both captures | Manually lining up HARs after a release, session change, or role switch |
 | 2 | Group reflected origins and credentialed CORS observations by route, with sample headers and clear uncertainty | Comparing large pages of raw CORS headers and figuring out which responses deserve review |
 | 3 | Correlate security headers and browser cookies with exact response context, including static assets, redirects, sign-in responses, and API responses | Hunting through unrelated requests for headers that actually belong to the affected flow |
 | 4 | Classify sensitive response fields with context and show deduplicated counts, field names, and source entries | Searching large responses for sensitive fields while screening out public configuration and sample data |
 | 5 | Add coverage diagnostics for stripped headers, unavailable bodies, missing initiators, failed loads, and role coverage | Spending time reviewing empty results without knowing what the capture contained |
 | 6 | Add a request timeline and repeatable import profiles for login, bootstrap, refresh, logout, and integration traffic | Reconstructing the sequence of requests behind a single operation |
 
-The next priority is flow-level comparison with field-shape and cookie-attribute changes. Use separate captures for the same workflow so the comparison can show where behavior changed.
+The next priority is grouping credentialed CORS observations by route and keeping the exact response headers and capture coverage beside each group.
 
 ## Acceptance criteria
 

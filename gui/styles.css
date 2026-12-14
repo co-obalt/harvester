@@ -123,6 +123,13 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .node-title { display: block; max-width: 156px; color: var(--text); background: #101b25; border: 1px solid #2b4353; border-radius: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 5px; font: 12px/1.3 var(--mono); }
 .node[data-type="host"] .node-title { color: var(--node-color); font-weight: 700; }
 .node-meta { font: 10px var(--mono); color: var(--muted); background: var(--bg); padding-inline: 3px; }
+[data-diff="added"] { --diff-color: #a6db8a; }
+[data-diff="changed"] { --diff-color: #eac286; }
+[data-diff="before-only"] { --diff-color: #ffa6a9; }
+[data-diff="unavailable"] { --diff-color: #b7abf4; }
+.node[data-diff] .node-symbol { border-color: var(--diff-color, var(--node-color)); }
+.diff-badge { border-radius: 4px; color: var(--diff-color, var(--muted)); }
+#flow-diff[aria-pressed="true"] { color: var(--mint); border-color: #629990; }
 .node:hover, .node:focus-visible, .node[aria-pressed="true"] { z-index: 1; opacity: 1; }
 .node:hover .node-symbol, .node[aria-pressed="true"] .node-symbol { background: #263b46; box-shadow: 0 0 0 4px #35515d; }
 .node[aria-pressed="true"] .node-title { border-color: var(--node-color); color: var(--node-color); }
@@ -161,6 +168,14 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .coverage-table { margin-top: .42rem; font-size: .75rem; }
 .coverage-table div { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; padding: .35rem 0; border-bottom: 1px solid var(--line); }
 .coverage-table dd { text-align: right; color: var(--muted); }
+.diff-controls { display: grid; gap: .55rem; margin-bottom: .7rem; }
+.diff-controls label { display: grid; grid-template-columns: 5.2rem minmax(0, 1fr); align-items: center; gap: .45rem; font-size: .8rem; }
+.diff-controls select { max-width: 100%; }
+.diff-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.diff-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; padding: .45rem 0; }
+.diff-values dt { font: .7rem var(--mono); color: var(--muted); }
+.diff-values dd { margin-top: .24rem; font-size: .78rem; overflow-wrap: anywhere; white-space: pre-line; }
+.original-entry pre { margin-top: .65rem; font: .73rem/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .capture-card { border-top: 1px solid var(--line); padding: .7rem 0; }
 .capture-card input { display: block; width: 100%; margin: .45rem 0; padding: .4rem .5rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--text); font-size: .8rem; }
 .capture-card button + button { margin-left: .35rem; }

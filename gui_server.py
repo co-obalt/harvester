@@ -20,6 +20,8 @@ STATIC_FILES = {
     "/graph.js": ("graph.js", "text/javascript; charset=utf-8"),
     "/graph-model.js": ("graph-model.js", "text/javascript; charset=utf-8"),
     "/workspace-model.js": ("workspace-model.js", "text/javascript; charset=utf-8"),
+    "/flow-diff.js": ("flow-diff.js", "text/javascript; charset=utf-8"),
+    "/demo.har": ("demo.har", "application/json; charset=utf-8"),
     "/explanations.js": ("explanations.js", "text/javascript; charset=utf-8"),
 }
 CSP = (

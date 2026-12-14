@@ -1,3 +1,5 @@
+import {FLOW_STATES, flowKey} from "./flow-diff.js";
+
 const RESOURCE = {
   "Documents": ["page", "▤", "page"], "Scripts": ["script", "{ }", "script"], "API & data": ["api", "↔", "api"],
   "GraphQL": ["api", "◇", "graphql"], "Assets": ["asset", "▧", "asset"], "Other traffic": ["asset", "·", "unknown"],
@@ -20,7 +22,7 @@ function shortPath(path) {
   return last.length < 26 ? "…/" + last : last.slice(0, 23) + "…";
 }
 
-export function makeGraph(requests, linkedReports, {overview, multipleCaptures, reportLinks}) {
+export function makeGraph(requests, linkedReports, {overview, multipleCaptures, reportLinks, flowDiff}) {
   const nodes = new Map();
   const links = new Map();
   const resources = new Map();
@@ -47,7 +49,10 @@ export function makeGraph(requests, linkedReports, {overview, multipleCaptures, 
     const hostKey = "host:" + origin;
     const route = JSON.stringify([request.captureId, origin + path]);
     const [tone, mark, icon] = RESOURCE[kind] || RESOURCE["Other traffic"];
-    const resourceKey = JSON.stringify(overview ? [origin, kind] : [origin, method, path, kind]);
+    const key = flowKey(request);
+    const diff = flowDiff?.get(key);
+    const operation = request.flowOperation?.label;
+    const resourceKey = overview ? JSON.stringify([origin, kind]) : diff ? key : JSON.stringify([key, kind]);
     const hostLabel = origin.replace(/^\w+(?:-\w+)*:\/\//, "");
     const hostTone = originKind === "extension" ? "extension" : originKind === "ip" ? "ip" : party === "third" ? "external" : "host";
     const hostIcon = originKind === "extension" || originKind === "ip" ? originKind : service?.icon || "server";
@@ -57,10 +62,13 @@ export function makeGraph(requests, linkedReports, {overview, multipleCaptures, 
     }, request);
     hosts.set(origin, host);
     add(resourceKey, {
-      cluster: origin, label: overview ? kind : method + " " + path, short: overview ? kind : shortPath(path),
-      detail: overview ? origin : kind, tone: originKind === "extension" ? "extension" : tone, mark, icon, type: "resource",
+      cluster: origin, label: overview ? kind : operation ? `${operation} · ${method} ${path}` : `${method} ${path}`,
+      short: overview ? kind : operation || shortPath(path),
+      detail: diff ? FLOW_STATES[diff.status] : overview ? origin : kind,
+      tone: originKind === "extension" ? "extension" : tone, mark, icon, type: "resource",
+      diffKey: diff?.key, diffState: diff?.status,
     }, request);
-    resources.set(request.id, resourceKey);
+    resources.set(request.visualId || request.id, resourceKey);
     const existing = routes.get(route);
     if (!existing || kind === "Documents" || (kind === "Scripts" && nodes.get(existing).tone !== "page")) {
       routes.set(route, resourceKey);
@@ -78,7 +86,7 @@ export function makeGraph(requests, linkedReports, {overview, multipleCaptures, 
 
   for (const request of requests) {
     const {source, origin} = request;
-    const resource = resources.get(request.id);
+    const resource = resources.get(request.visualId || request.id);
     const capturedSource = source.id.includes("{id}") ? null : routes.get(JSON.stringify([request.captureId, source.id]));
     const sourceOrigin = source.kind === "Initiator" || source.kind === "Referrer" ? source.detail : origin;
     const cluster = hosts.has(sourceOrigin) ? sourceOrigin : origin;
